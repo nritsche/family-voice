@@ -538,3 +538,53 @@ class Family(unittest.TestCase):
         self.assertEqual(core.get(self.db, "card"), "ours")
         self.assertEqual(self.run_sync()["tracks"], 2)
         self.assertEqual(self.puts, 1)
+
+    def test_recover_deleted(self):
+        self.ingest()
+        self.run_sync()
+        old = core.get(self.db, "marker")
+        self.make(line("b.ogg", 18), **{"b.ogg": "B"})
+        self.ingest()
+        self.db.execute(
+            "update notes set upload='waiting', stage='transcoding' where id=2"
+        )
+        self.cards = []
+        original = self.api
+
+        def pending(path, body=None):
+            if "/waiting/" in path:
+                return {}
+            return original(path, body)
+
+        with (
+            patch.object(self.client, "call", side_effect=pending),
+            patch("yoto.send") as send,
+        ):
+            voice.forget_deleted_playlist(self.db, self.client)
+            self.assertEqual(
+                yoto.sync(self.db, self.folder, self.client, self.cfg)["pending"], 1
+            )
+            send.assert_not_called()
+        self.assertNotEqual(core.get(self.db, "marker"), old)
+        self.assertEqual(self.posts, 2)
+        self.assertEqual(len(core.get(self.db, "published")), 1)
+        self.assertEqual(
+            self.db.execute("select upload from notes where id=2").fetchone()[0],
+            "waiting",
+        )
+
+    def test_recovery_refuses_existing_or_ambiguous(self):
+        self.ingest()
+        self.run_sync()
+        before = list(self.db.execute("select * from settings"))
+        cards: list | None
+        for cards in [
+            [dict(cardId="ours")],
+            [dict(self.cards[0], cardId="another")],
+            None,
+            [{}],
+        ]:
+            with patch.object(self.client, "call", return_value=dict(cards=cards)):
+                with self.assertRaises(yoto.Stop):
+                    voice.forget_deleted_playlist(self.db, self.client)
+            self.assertEqual(before, list(self.db.execute("select * from settings")))
