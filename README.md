@@ -70,3 +70,5 @@ Each recording gets a separate chapter with one track. [Yoto limits](https://us.
 ## Development
 
 MIT fork of [vidhimehta/family-voice-card](https://github.com/vidhimehta/family-voice-card/tree/83a54f090e4aa023d5b9eb181ba0b349ece8b252). Upstream copyright and license retained. Adapted the PKCE parameters, media and card workflow and pixel portraits. See [AGENTS.md](AGENTS.md) for checks and contribution workflow.
+
+Import and sync print progress to standard error. The Shortcut retains its short final summary. Recording numbers count the eligible archive entries, including previously uploaded recordings. Transcoding counters show polling attempts, not a percent or time estimate.

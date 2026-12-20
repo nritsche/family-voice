@@ -471,3 +471,25 @@ class Family(unittest.TestCase):
         self.assertEqual(self.ingest()["new"], 2)
         self.run_sync()
         self.assertEqual(self.cards[0]["title"], "My playlist")
+
+    def test_progress(self):
+        import io
+
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.ingest()
+            self.run_sync()
+            self.run_sync()
+        text = log.getvalue()
+        for stage in [
+            "Checking ZIP",
+            "Scanning chat",
+            "Recording 1/1",
+            "Uploading 9 bytes",
+            "transcoding",
+            "Creating playlist",
+            "Sync complete",
+        ]:
+            self.assertIn(stage, text)
+        self.assertEqual(text.count("Uploading 9 bytes"), 1)
+        for private in ["Grandpa", "a.opus", "https://", "Pop", "synthetic"]:
+            self.assertNotIn(private, text)

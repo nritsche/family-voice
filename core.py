@@ -8,6 +8,8 @@ import re
 import shutil
 import sqlite3
 import struct
+import sys
+import time
 import unicodedata
 import zipfile
 from pathlib import Path
@@ -165,7 +167,13 @@ def audio(folder, row):
     return folder / (row["sha"] + "." + row["ext"])
 
 
+def progress(message: str) -> None:
+    """Keep live updates separate from the Shortcut's final stdout summary."""
+    print(message, file=sys.stderr, flush=True)
+
+
 def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
+    progress("Checking ZIP (dry run)…" if dry else "Checking ZIP…")
     names = inspect_zip(path, cfg["zip_mb"] * 1000000)
     chats = [n for n in names if n.lower().endswith(".txt")]
     chat = "_chat.txt" if "_chat.txt" in names else chats[0] if len(chats) == 1 else ""
@@ -179,9 +187,16 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
     if not dry:
         tmp.unlink(missing_ok=True)
     with zipfile.ZipFile(path) as z, z.open(names[chat]) as lines:
+        progress("Scanning chat…")
+        last = time.monotonic()
         while raw := lines.readline(65537):
             if len(raw) > 65536:
                 raise ValueError()
+            if time.monotonic() - last >= 2:
+                progress(
+                    f"Chat scanned {lines.tell() * 100 // names[chat].file_size}% · {counts['new']} new · {counts['duplicate']} duplicates · {counts['missing']} missing"
+                )
+                last = time.monotonic()
             entry = parse(raw.decode("utf-8-sig"), cfg["order"])
             if not entry:
                 continue
@@ -196,6 +211,8 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
                 counts["duplicate"] += 1
                 continue
             seen.add(file)
+            if len(seen) == 1 or item.file_size >= 5000000:
+                progress(f"Checking recording {len(seen)} ({item.file_size:,} bytes)…")
             guard()
             if (
                 not dry
@@ -226,6 +243,9 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
             finally:
                 if not dry:
                     tmp.unlink(missing_ok=True)
+    progress(
+        f"Scan complete · {counts['new']} new · {counts['duplicate']} duplicates · {counts['missing']} missing"
+    )
     return counts
 
 

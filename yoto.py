@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib import error, parse, request
 
 from avatar import icon
-from core import MIME, audio, copy_digest, get, ordered, put
+from core import MIME, audio, copy_digest, get, ordered, progress, put
 
 API = "https://api.yotoplay.com"
 LOGIN = "https://login.yotoplay.com"
@@ -170,7 +170,9 @@ class Client:
     def upload(self, db, row, path, normalize):
         upload = row["upload"]
         if not upload:
+            progress("Requesting upload link…")
             info = self.call("/media/transcode/audio/uploadUrl")["upload"]
+            progress(f"Uploading {path.stat().st_size:,} bytes…")
             with path.open("rb") as f:
                 send(
                     info["uploadUrl"],
@@ -186,7 +188,9 @@ class Client:
                 "update notes set upload=?,stage='transcoding' where id=?",
                 (upload, row["id"]),
             )
-        for _ in range(30):
+        for poll in range(30):
+            if poll % 5 == 0 or poll == 29:
+                progress(f"Checking Yoto transcoding ({poll + 1}/30)…")
             try:
                 t = (
                     self.call(
@@ -224,6 +228,7 @@ def publish(db, client, cfg, chapters, mapping, size, duration):
         marker = "Family voice " + secrets.token_hex(16)
         put(db, "marker", marker)
     card = get(db, "card")
+    progress("Checking playlist identity…")
     cards = client.call("/content/mine")["cards"]
     matches = [
         c for c in cards if (c.get("metadata") or {}).get("description") == marker
@@ -261,6 +266,7 @@ def publish(db, client, cfg, chapters, mapping, size, duration):
     if not card or get(db, "version") != fingerprint:
         if not card:
             put(db, "creating", True)
+        progress("Updating playlist…" if card else "Creating playlist…")
         result = client.call("/content", body)["card"]["cardId"]
         if not result or (card and result != card):
             raise Stop("Unexpected playlist response")
@@ -274,7 +280,9 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
     chapters: list = []
     mapping = {}
     size = duration = held = 0
-    for row in ordered(db, cfg["priority"]):
+    total = db.execute("select count(*) from notes where excluded=0").fetchone()[0]
+    progress(f"Preparing {total} recordings for Yoto…")
+    for number, row in enumerate(ordered(db, cfg["priority"]), 1):
         guard()
         if row["size"] > 100000000 or len(chapters) >= 100 or size >= 500000000:
             held += 1
@@ -282,11 +290,13 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
         if row["media"]:
             media = json.loads(row["media"])
         else:
+            progress(f"Recording {number}/{total} · verifying archive…")
             path = audio(folder, row)
             with path.open("rb") as f:
                 if copy_digest(f) != row["sha"]:
                     raise Stop("Archive checksum mismatch")
             if convert and not row["upload"]:
+                progress("Converting audio…")
                 path = convert(path)
             if path.stat().st_size > 100000000:
                 held += 1
@@ -313,6 +323,7 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
         key = "icon:" + hashlib.sha256(png).hexdigest()
         ref = get(db, key)
         if not ref:
+            progress("Uploading pixel icon…")
             ref = (
                 "yoto:#"
                 + client.call(
@@ -336,4 +347,5 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
         )
         mapping[chapter] = [row["sha"], title]
     publish(db, client, cfg, chapters, mapping, size, duration)
+    progress(f"Sync complete · {len(chapters)} tracks · {held} held")
     return dict(tracks=len(chapters), held=held)
