@@ -1,4 +1,0 @@
-# Upload only the code: never tokens, family data, logs or audio.
-*
-!Dockerfile
-!*.py

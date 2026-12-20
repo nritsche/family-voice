@@ -1,0 +1,339 @@
+"""Public client PKCE and MYO, adapted from vidhimehta/family-voice-card."""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from urllib import error, parse, request
+
+from avatar import icon
+from core import MIME, audio, copy_digest, get, ordered, put
+
+API = "https://api.yotoplay.com"
+LOGIN = "https://login.yotoplay.com"
+CALLBACK = "http://127.0.0.1:8787/callback"
+
+
+class Stop(Exception):
+    pass
+
+
+def save(path: Path, data):
+    temp = path.with_suffix(".tmp")
+    with temp.open("w") as f:
+        os.chmod(temp, 0o600)
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    temp.replace(path)
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def send(url, method="GET", data=None, headers=None):
+    if not url.startswith("https://"):
+        raise Stop("Invalid endpoint")
+    for attempt in range(3):
+        try:
+            if hasattr(data, "seek"):
+                data.seek(0)
+            req = request.Request(url, data, headers or {}, method=method)
+            with request.build_opener(NoRedirect).open(req, timeout=45) as response:
+                if method == "PUT":
+                    return {}
+                return json.loads(response.read(8000000) or b"{}")
+        except error.HTTPError as e:
+            if (
+                method == "POST"
+                or e.code not in (429, 500, 502, 503, 504)
+                or attempt == 2
+            ):
+                raise
+            delay = e.headers.get("Retry-After", "")
+            if delay:
+                if not delay.isdigit() or int(delay) > 30:
+                    raise
+                time.sleep(int(delay))
+                continue
+        except OSError:
+            if method == "POST" or attempt == 2:
+                raise
+        time.sleep(2**attempt)
+    raise Stop("Network unavailable")
+
+
+class Client:
+    def __init__(self, private: Path, client: str):
+        self.client = client
+        self.pending = private / "pending"
+        self.tokens = private / "tokens"
+
+    def begin(self, monitor=False):
+        verifier = secrets.token_urlsafe(48)
+        state = secrets.token_urlsafe(32)
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+        save(self.pending, dict(state=state, verifier=verifier, time=time.time()))
+        return (
+            LOGIN
+            + "/authorize?"
+            + parse.urlencode(
+                dict(
+                    client_id=self.client,
+                    redirect_uri=CALLBACK,
+                    response_type="code",
+                    audience=API,
+                    scope="user:content:manage offline_access"
+                    + (" family:devices:control" if monitor else ""),
+                    state=state,
+                    code_challenge=challenge,
+                    code_challenge_method="S256",
+                )
+            )
+        )
+
+    def finish(self, url):
+        pending = json.loads(self.pending.read_text())
+        query = parse.parse_qs(parse.urlsplit(url).query)
+        if (
+            url.split("?")[0] != CALLBACK
+            or time.time() - pending["time"] > 900
+            or query.get("state") != [pending["state"]]
+            or len(query.get("code", [])) != 1
+        ):
+            raise Stop("Invalid or expired callback")
+        self.exchange(
+            grant_type="authorization_code",
+            code=query["code"][0],
+            code_verifier=pending["verifier"],
+            redirect_uri=CALLBACK,
+        )
+        self.pending.unlink()
+
+    def exchange(self, **fields):
+        data = parse.urlencode(dict(client_id=self.client, **fields)).encode()
+        result = send(
+            LOGIN + "/oauth/token",
+            "POST",
+            data,
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        token = result["access_token"]
+        save(
+            self.tokens,
+            dict(
+                access=token,
+                refresh=result.get("refresh_token") or fields.get("refresh_token"),
+                expires=time.time() + int(result.get("expires_in", 3600)),
+            ),
+        )
+        return token
+
+    def token(self, force=False):
+        if not self.tokens.exists():
+            raise Stop("Run auth first")
+        saved = json.loads(self.tokens.read_text())
+        if not force and saved["expires"] > time.time() + 60:
+            return saved["access"]
+        if not saved.get("refresh"):
+            raise Stop("Run auth again")
+        return self.exchange(grant_type="refresh_token", refresh_token=saved["refresh"])
+
+    def call(self, path, body=None):
+        png = isinstance(body, bytes)
+        data = None if body is None else body if png else json.dumps(body).encode()
+        for retry in (False, True):
+            token = self.token(retry)
+            try:
+                return send(
+                    API + path,
+                    "POST" if data is not None else "GET",
+                    data,
+                    {
+                        "Authorization": "Bearer " + token,
+                        "Content-Type": "image/png" if png else "application/json",
+                    },
+                )
+            except error.HTTPError as e:
+                if retry or e.code != 401:
+                    raise
+
+    def upload(self, db, row, path, normalize):
+        upload = row["upload"]
+        if not upload:
+            info = self.call("/media/transcode/audio/uploadUrl")["upload"]
+            with path.open("rb") as f:
+                send(
+                    info["uploadUrl"],
+                    "PUT",
+                    f,
+                    {
+                        "Content-Type": MIME[path.suffix[1:]],
+                        "Content-Length": str(path.stat().st_size),
+                    },
+                )
+            upload = info["uploadId"]
+            db.execute(
+                "update notes set upload=?,stage='transcoding' where id=?",
+                (upload, row["id"]),
+            )
+        for _ in range(30):
+            try:
+                t = (
+                    self.call(
+                        "/media/upload/"
+                        + parse.quote(upload, safe="")
+                        + "/transcoded?loudnorm="
+                        + str(normalize).lower()
+                    ).get("transcode")
+                    or {}
+                )
+            except error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                t = {}
+            if t.get("transcodedSha256"):
+                m = t["transcodedInfo"]
+                media = {
+                    k: m[k] for k in ("duration", "fileSize", "format", "channels")
+                }
+                if not (media["duration"] > 0 and media["fileSize"] > 0):
+                    raise Stop("Incomplete media")
+                media["trackUrl"] = "yoto:#" + t["transcodedSha256"]
+                db.execute(
+                    "update notes set media=?,stage='ready' where id=?",
+                    (json.dumps(media), row["id"]),
+                )
+                return media
+            time.sleep(2)
+        raise Stop("Transcoding pending. Retry sync or inspect status")
+
+
+def publish(db, client, cfg, chapters, mapping, size, duration):
+    marker = get(db, "marker")
+    if not marker:
+        marker = "Family voice " + secrets.token_hex(16)
+        put(db, "marker", marker)
+    card = get(db, "card")
+    cards = client.call("/content/mine")["cards"]
+    matches = [
+        c for c in cards if (c.get("metadata") or {}).get("description") == marker
+    ]
+    if len(matches) > 1 or (card and (not matches or matches[0]["cardId"] != card)):
+        raise Stop("Dedicated playlist identity mismatch")
+    if not matches and get(db, "creating"):
+        raise Stop("Uncertain creation. Check Yoto library before retry-create")
+    meta = dict(
+        description=marker,
+        media=dict(
+            fileSize=size, duration=duration, readableFileSize=round(size / 1048576, 1)
+        ),
+    )
+    body = dict(
+        title=cfg["group"],
+        metadata=meta,
+        content=dict(chapters=chapters, config=dict(autoadvance="next")),
+    )
+    if matches:
+        card = matches[0]["cardId"]
+        put(db, "card", card)
+        body["cardId"] = card
+        if cover := matches[0]["metadata"].get("cover"):
+            meta["cover"] = cover
+    if not chapters:
+        if card:
+            raise Stop(
+                "No playable messages. Unlink card manually or restore a recording"
+            )
+        return
+    fingerprint = hashlib.sha256(
+        json.dumps([cfg["group"], body["content"]], sort_keys=True).encode()
+    ).hexdigest()
+    if not card or get(db, "version") != fingerprint:
+        if not card:
+            put(db, "creating", True)
+        result = client.call("/content", body)["card"]["cardId"]
+        if not result or (card and result != card):
+            raise Stop("Unexpected playlist response")
+        put(db, "card", result)
+        put(db, "creating", False)
+        put(db, "published", mapping)
+        put(db, "version", fingerprint)
+
+
+def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
+    chapters: list = []
+    mapping = {}
+    size = duration = held = 0
+    for row in ordered(db, cfg["priority"]):
+        guard()
+        if row["size"] > 100000000 or len(chapters) >= 100 or size >= 500000000:
+            held += 1
+            continue
+        if row["media"]:
+            media = json.loads(row["media"])
+        else:
+            path = audio(folder, row)
+            with path.open("rb") as f:
+                if copy_digest(f) != row["sha"]:
+                    raise Stop("Archive checksum mismatch")
+            if convert and not row["upload"]:
+                path = convert(path)
+            if path.stat().st_size > 100000000:
+                held += 1
+                continue
+            media = client.upload(db, row, path, cfg["loudnorm"])
+        if (
+            media["duration"] > 3600
+            or media["fileSize"] > 100000000
+            or size + media["fileSize"] > 500000000
+        ):
+            held += 1
+            continue
+        size += media["fileSize"]
+        duration += media["duration"]
+        sender = row["sender"]
+        title = (
+            (cfg["people"].get(sender) or sender)
+            + " · "
+            + row["stamp"].replace("T", " ")
+            + " #"
+            + str(row["id"])
+        )
+        png = icon(sender, cfg.get("avatars", {}).get(sender))
+        key = "icon:" + hashlib.sha256(png).hexdigest()
+        ref = get(db, key)
+        if not ref:
+            ref = (
+                "yoto:#"
+                + client.call(
+                    "/media/displayIcons/user/me/upload?autoConvert=false&filename=voice",
+                    png,
+                )["displayIcon"]["mediaId"]
+            )
+            put(db, key, ref)
+        display = dict(icon16x16=ref)
+        number = len(chapters) + 1
+        chapter = f"{number:02d}"
+        track = dict(key="01", title=title, type="audio", display=display, **media)
+        chapters.append(
+            dict(
+                key=chapter,
+                title=title,
+                overlayLabel=str(number),
+                display=display,
+                tracks=[track],
+            )
+        )
+        mapping[chapter] = [row["sha"], title]
+    publish(db, client, cfg, chapters, mapping, size, duration)
+    return dict(tracks=len(chapters), held=held)

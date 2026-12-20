@@ -1,0 +1,461 @@
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
+
+import adapters
+import core
+import portable
+import voice
+import yoto
+
+
+def line(name="a.opus", day=20, sender="Grandpa"):
+    return f"\u200e[\u200f{day}/12/2026, 20:38:05] {sender}: \u200e<attached: {name}>\n"
+
+
+class Family(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.home = self.root / "data"
+        self.folder = self.home / "audio"
+        self.folder.mkdir(parents=True)
+        self.db = core.connect(self.home)
+        self.addCleanup(self.db.close)
+        self.cfg = dict(
+            group="Group",
+            people={"Grandpa": "Pop"},
+            zip_mb=8,
+            archive_mb=8,
+            reserve_mb=0,
+            order="dmy",
+            priority=False,
+            loudnorm=True,
+            archive="audio",
+            client="test",
+            pi=False,
+        )
+        yoto.save(self.home / "config.json", self.cfg)
+        self.path = self.root / "voice.zip"
+        self.client = yoto.Client(self.root, "test")
+        self.cards = []
+        self.posts = 0
+        self.puts = 0
+        self.make()
+
+    def make(self, chat=line(), **files):
+        with zipfile.ZipFile(self.path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("_chat.txt", chat)
+            for name, data in (files or {"a.opus": b"synthetic"}).items():
+                z.writestr(name, data)
+
+    def ingest(self, **kw):
+        return core.ingest(self.db, self.folder, self.path, self.cfg, **kw)
+
+    def rows(self):
+        return list(core.ordered(self.db, self.cfg["priority"]))
+
+    def test_dates(self):
+        for s, order in [
+            (line(), "dmy"),
+            ("[12/20/26, 8:38:05\u202fP.M.] Grandpa: <adjunto: a.opus>", "mdy"),
+            ("2026年12月20日 20:38:05 - Grandpa: a.opus (fichier joint)", "ymd"),
+            ("20.12.26, 20.38.05 - Grandpa: <Anhang: a.opus>", "dmy"),
+        ]:
+            self.assertEqual(
+                core.parse(s, order),
+                ("2026-12-20T20:38:05", "Grandpa", "a.opus", "opus"),
+            )
+        for s in [
+            line(day=32),
+            line("a.jpg"),
+            line().replace("<attached: a.opus>", "normal text"),
+        ]:
+            self.assertIsNone(core.parse(s, "dmy"))
+
+    def test_partial(self):
+        self.make(
+            line()
+            + line("b.mp3")
+            + line("missing.m4a")
+            + line("c.ogg", sender="Other"),
+            **{"a.opus": "A", "b.mp3": "A", "c.ogg": "B"},
+        )
+        self.assertEqual(self.ingest(dry=True), dict(new=1, missing=1, duplicate=1))
+        self.assertFalse(self.rows())
+        self.ingest()
+        self.make(line("d.ogg", 18), **{"d.ogg": "D"})
+        self.ingest()
+        self.assertEqual([r["ext"] for r in self.rows()], ["ogg", "opus"])
+
+    def test_hostile(self):
+        for file in (
+            "../a.opus",
+            "/a.opus",
+            "..\\a.opus",
+            "x:a.opus",
+            "nested/_chat.txt",
+        ):
+            self.make(**{file: "x"})
+            with self.assertRaises(ValueError):
+                self.ingest()
+        self.make(**{"a.opus": b"x" * 2000000})
+        with self.assertRaises(ValueError):
+            self.ingest()
+        self.path.write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            self.ingest()
+
+    def test_interruption(self):
+        self.make(line() + line("b.ogg"), **{"a.opus": "A", "b.ogg": "B"})
+        with patch("core.copy_digest", side_effect=[("a" * 64), OSError()]):
+            with self.assertRaises(OSError):
+                self.ingest()
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_resume_import(self):
+        self.make(line() + line("b.ogg"), **{"a.opus": "A", "b.ogg": "B"})
+        from unittest.mock import Mock
+
+        with self.assertRaises(OSError):
+            self.ingest(guard=Mock(side_effect=[None, OSError()]))
+        self.assertEqual(self.ingest()["duplicate"], 1)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_auth(self):
+        query = parse_qs(urlsplit(self.client.begin()).query)
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        with self.assertRaises(yoto.Stop):
+            self.client.finish(yoto.CALLBACK + "?code=no")
+        with patch(
+            "yoto.send",
+            side_effect=[
+                dict(access_token="A", refresh_token="R", expires_in=1),
+                dict(access_token="B", refresh_token="S"),
+            ],
+        ) as send:
+            self.client.finish(yoto.CALLBACK + "?code=C&state=" + query["state"][0])
+            self.assertEqual(self.client.token(), "B")
+            self.assertIn(b"refresh_token=R", send.call_args.args[2])
+            self.assertEqual(json.loads(self.client.tokens.read_text())["refresh"], "S")
+            self.assertEqual(self.client.tokens.stat().st_mode & 0o777, 0o600)
+
+    def api(self, path, body=None):
+        if path == "/content/mine":
+            return dict(cards=self.cards)
+        if path.endswith("uploadUrl"):
+            return dict(upload=dict(uploadUrl="https://example.invalid", uploadId="u"))
+        if "transcoded" in path:
+            self.assertIn("loudnorm=true", path)
+            return dict(
+                transcode=dict(
+                    transcodedSha256="media",
+                    transcodedInfo=dict(
+                        fileSize=80, duration=15, format="mp3", channels=1
+                    ),
+                )
+            )
+        if "displayIcons" in path:
+            self.assertTrue(body.startswith(b"\x89PNG"))
+            return dict(displayIcon=dict(mediaId="pixel"))
+        self.assertEqual(path, "/content")
+        self.assertEqual(body.get("cardId"), "ours" if self.cards else None)
+        self.posts += 1
+        self.cards = [dict(body, cardId="ours")]
+        return dict(card=self.cards[0])
+
+    def run_sync(self):
+        with (
+            patch.object(self.client, "call", side_effect=self.api),
+            patch("yoto.send") as send,
+        ):
+            result = yoto.sync(self.db, self.folder, self.client, self.cfg)
+            self.puts += send.call_count
+            return result
+
+    def test_sync(self):
+        self.ingest()
+        self.run_sync()
+        self.run_sync()
+        self.assertEqual((self.posts, self.puts), (1, 1))
+        self.make(line("b.ogg"), **{"b.ogg": "B"})
+        self.ingest()
+        self.run_sync()
+        self.assertEqual((self.posts, self.puts), (2, 2))
+        self.cards[0]["cardId"] = "other"
+        with self.assertRaises(yoto.Stop):
+            self.run_sync()
+        self.assertEqual(self.posts, 2)
+
+    def test_reconcile(self):
+        self.ingest()
+        original = self.api
+
+        def fail(path, body=None):
+            data = original(path, body)
+            if path == "/content":
+                raise URLError("lost")
+            return data
+
+        with patch.object(self, "api", side_effect=fail):
+            with self.assertRaises(URLError):
+                self.run_sync()
+        self.run_sync()
+        self.assertEqual(len(self.cards), 1)
+        self.assertEqual(core.get(self.db, "card"), "ours")
+
+    def test_pending(self):
+        self.ingest()
+        with (
+            patch.object(
+                self.client,
+                "call",
+                side_effect=[self.api("uploadUrl"), URLError("lost")],
+            ),
+            patch("yoto.send"),
+        ):
+            with self.assertRaises(URLError):
+                yoto.sync(self.db, self.folder, self.client, self.cfg)
+        self.run_sync()
+        self.assertEqual(self.puts, 0)
+
+    def test_observe(self):
+        self.ingest()
+        self.run_sync()
+        title = core.get(self.db, "published")["01"][1]
+        event = dict(
+            chapterKey="01",
+            trackKey="01",
+            trackTitle=title,
+            cardId="ours",
+            position=7,
+            playbackStatus="playing",
+        )
+        core.observe(self.db, event)
+        core.observe(self.db, dict(event, position=15, playbackStatus="stopped"))
+        core.observe(self.db, dict(event, position=2, cardId="other"))
+        row = self.rows()[0]
+        self.assertEqual((row["position"], row["heard"]), (7, 0))
+
+    def test_capacity(self):
+        for n in range(103):
+            media = dict(
+                duration=3601 if n == 0 else 10,
+                fileSize=100000000,
+                trackUrl="yoto:#x",
+                channels=1,
+                format="mp3",
+            )
+            self.db.execute(
+                "insert into notes(sha,stamp,sender,size,media) values(?,?,?,?,?)",
+                (str(n), str(n).zfill(3), "Grandpa", 100, json.dumps(media)),
+            )
+        self.assertEqual(self.run_sync(), dict(tracks=5, held=98))
+        self.db.execute(
+            "update notes set media=replace(media,'100000000','10'),heard=id<4"
+        )
+        self.cfg["priority"] = True
+        self.assertEqual(self.run_sync(), dict(tracks=100, held=3))
+        self.assertEqual([r["id"] for r in self.rows()][-3:], [3, 2, 1])
+        self.assertEqual(core.get(self.db, "published")["01"][0], "3")
+
+    def test_backup(self):
+        self.ingest()
+        self.client.tokens.write_text("secret")
+        dest = self.root / "backup.zip"
+        portable.backup(self.home, self.db, self.folder, dest)
+        self.assertNotIn(b"secret", dest.read_bytes())
+        out = self.root / "new"
+        portable.restore(out, dest)
+        with self.assertRaises(FileExistsError):
+            portable.restore(out, dest)
+        self.assertEqual(next((out / "audio").iterdir()).read_bytes(), b"synthetic")
+
+    def test_ios(self):
+        with (
+            patch.dict(os.environ, SHORTCUTS=str(self.root)),
+            patch("adapters.sync", side_effect=[OSError(), {}]),
+        ):
+            with self.assertRaises(OSError):
+                adapters.ios(self.db, self.folder, self.client, self.cfg)
+            self.assertTrue(self.path.exists())
+            self.assertEqual(
+                adapters.ios(self.db, self.folder, self.client, self.cfg)["duplicate"],
+                1,
+            )
+            self.assertFalse(self.path.exists())
+
+    def test_cli(self):
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("builtins.print"),
+        ):
+            for args in [
+                ["doctor"],
+                ["import", str(self.path), "--local"],
+                ["status"],
+                ["list"],
+                ["heard", "1"],
+                ["exclude", "1"],
+                ["include", "1"],
+            ]:
+                with patch("sys.argv", ["voice"] + args):
+                    voice.main()
+        self.assertTrue(self.rows()[0]["heard"])
+
+    def test_defer(self):
+        with patch("os.getloadavg", return_value=(5, 5, 5)):
+            with self.assertRaises(yoto.Stop):
+                adapters.linux(self.folder, self.cfg)
+
+    def test_transport(self):
+        from unittest.mock import MagicMock
+
+        reply = MagicMock()
+        reply.__enter__.return_value.read.return_value = b'{"ok":1}'
+        with patch("yoto.request.build_opener") as opener, patch("time.sleep"):
+            call = opener.return_value.open
+            call.side_effect = [URLError("lost"), reply]
+            self.assertEqual(yoto.send("https://example.invalid"), {"ok": 1})
+            self.assertEqual(call.call_count, 2)
+            call.side_effect = URLError("lost")
+            with self.assertRaises(URLError):
+                yoto.send("https://example.invalid", "POST")
+            self.assertEqual(call.call_count, 3)
+        with self.assertRaises(yoto.Stop):
+            yoto.send("http://example.invalid")
+
+    def test_conversion(self):
+        import shutil
+        import wave
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("optional ffmpeg")
+        path = self.root / "tone.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setparams((1, 2, 16000, 0, "NONE", ""))
+            w.writeframes(b"\0" * 32000)
+        with patch("adapters.linux"):
+            self.assertGreater(
+                adapters.ffmpeg(path, self.folder, dict(local_normalize=True))
+                .stat()
+                .st_size,
+                0,
+            )
+
+    def test_monitor(self):
+        from unittest.mock import Mock
+
+        try:
+            import paho.mqtt.client as mqtt
+        except ImportError:
+            self.skipTest("optional MQTT")
+        with (
+            patch.object(mqtt.Client, "connect"),
+            patch.object(mqtt.Client, "loop", return_value=1),
+            patch.object(self.client, "token", return_value="test"),
+        ):
+            with self.assertRaisesRegex(yoto.Stop, "disconnected"):
+                adapters.listen(self.db, self.client, "fake", Mock())
+
+    def test_limits(self):
+        self.cfg["archive_mb"] = 0
+        with self.assertRaises(OSError):
+            self.ingest()
+        self.assertFalse(self.rows())
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_shortcut(self):
+        import shortcut
+
+        with (
+            patch.dict(
+                os.environ,
+                SHORTCUTS=str(self.root),
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("sys.argv", []),
+            patch("shortcut.print", create=True),
+            patch("adapters.sync", return_value=dict(tracks=1, held=0)),
+        ):
+            shortcut.run()
+            result = self.root / "voice-result.txt"
+            self.assertIn("1 new", result.read_text())
+            self.assertFalse(self.path.exists())
+            shortcut.run()
+            self.assertIn("failed", result.read_text())
+
+    def test_create_guard(self):
+        self.ingest()
+        core.put(self.db, "creating", True)
+        with self.assertRaises(yoto.Stop):
+            self.run_sync()
+        self.assertEqual(self.posts, 0)
+
+    def test_setup(self):
+        home = self.root / "mobile"
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("sys.argv", ["voice", "setup"]),
+            patch(
+                "builtins.input",
+                side_effect=["Group", "test", "mdy", "Grandpa", "Pop", ""],
+            ),
+        ):
+            voice.main()
+        self.assertEqual(
+            json.loads((home / "config.json").read_text())["people"], {"Grandpa": "Pop"}
+        )
+
+    def test_unauthorized(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        with (
+            patch.object(self.client, "token", side_effect=["first", "second"]),
+            patch(
+                "yoto.send",
+                side_effect=[
+                    HTTPError("https://example.invalid", 401, "", Message(), None),
+                    dict(cards=[]),
+                ],
+            ) as send,
+        ):
+            self.assertEqual(self.client.call("/content/mine"), dict(cards=[]))
+            self.assertEqual(send.call_args.args[3]["Authorization"], "Bearer second")
+
+    def test_bad_crc(self):
+        with zipfile.ZipFile(self.path, "w") as z:
+            z.writestr("_chat.txt", line())
+            z.writestr("a.opus", "synthetic")
+        self.path.write_bytes(
+            self.path.read_bytes().replace(b"synthetic", b"corrupted")
+        )
+        with self.assertRaises(zipfile.BadZipFile):
+            self.ingest()
+        self.assertFalse(self.rows())
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_empty_selection_safe(self):
+        self.ingest()
+        self.run_sync()
+        self.db.execute("update notes set excluded=1")
+        with self.assertRaises(yoto.Stop):
+            self.run_sync()
+        self.assertEqual(self.posts, 1)

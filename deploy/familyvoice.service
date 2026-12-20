@@ -1,0 +1,19 @@
+[Unit]
+Description=Publish archived family recordings on demand
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/family-voice
+ExecStartPre=/usr/bin/python3 voice.py preflight
+ExecStart=/usr/bin/python3 voice.py sync
+Nice=19
+IOSchedulingClass=idle
+MemoryHigh=56M
+MemoryMax=80M
+CPUQuota=20%
+TasksMax=8
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0

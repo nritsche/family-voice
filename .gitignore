@@ -1,14 +1,12 @@
-# Secrets and personal data: these must never reach GitHub.
-.env
-.tokens.json
-.tokens.json.*
-family.json
-state.json
-audio/
-*.log
-*.tmp
-
-# Python / OS clutter
 __pycache__/
-*.pyc
-.DS_Store
+.coverage*
+.mypy_cache/
+.ruff_cache/
+*.zip
+*.sqlite*
+*.json
+*.opus
+*.ogg
+*.mp3
+.env*
+coverage.xml

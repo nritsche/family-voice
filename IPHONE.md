@@ -1,0 +1,41 @@
+# iPhone setup
+
+1. Install the full **a-Shell** from the App Store and launch it once. In Files, download the source ZIP, tap to expand it, then move the folder containing voice.py directly into **On My iPhone → a-Shell**. Name that folder **family-voice**. Keep it separate from **FamilyVoice**, which will hold your data.
+2. Open the [Yoto dashboard](https://dashboard.yoto.dev/) in Safari using the parent account. Register a **public client**, enable user:content:manage and offline_access where offered, and register exactly `http://127.0.0.1:8787/callback`. Copy the client ID. No secret is needed. See [Yoto native PKCE](https://yoto.dev/authentication/headless-cli-auth/).
+3. In a-Shell enter the following one line at a time.
+
+```sh
+cd ~/Documents/family-voice
+python3 voice.py doctor
+python3 voice.py setup
+python3 voice.py auth
+```
+
+Use Python 3.10 or newer. Confirm SQLite and TLS load. Enter a group label, client ID, date order and each allowed sender exactly as exported. End with a blank name. Use aliases to avoid uploading full names. Check that the **FamilyVoice** folder appears in Files. If a-Shell does not expose SHORTCUTS and the folder is missing, verify the paths before importing.
+
+4. Copy the full authorization URL printed by auth into Safari. Sign in and consent. The browser should end at a failed loopback page since no local server is listening. Tap the address bar and copy the entire attempted URL including code and state. Return to a-Shell. If it restarted, change directory again. Run `python3 voice.py finish` and paste at the hidden prompt. Do not paste into a shell command, screenshot or share the URL. Clear the clipboard. If Safari hides the URL try another iOS browser or restart auth. The verifier survives suspension, expires locally after 15 minutes and is replaced on a new auth. Expired or revoked refresh credentials require repeating auth and finish.
+5. For initial validation export a small synthetic group with media and save a copy as **test.zip** in a-Shell via Files. Run `python3 voice.py import ~/Documents/test.zip --dry-run` and check new and missing counts. Delete that copy in Files when finished.
+
+## Build the Share Sheet Shortcut
+
+Use Apple's Shortcuts editor. This is a manual recipe. No unsigned shortcut file needs installing.
+
+1. Create **Send to family card**. Enable **Show in Share Sheet**, receiving Files or Archives. Stop if no input is supplied. Allow one WhatsApp ZIP per invocation.
+2. Add **Set Name** on Shortcut Input and set the complete filename to **voice.zip**. Use **a-Shell → Put File** with that renamed result and the default shared Shortcuts directory. Overwrite only this staging copy. If prompted to replace a failed export, finish recovering it first.
+3. Add **a-Shell → Execute Command**. Force **In App**. Enter the two fixed commands below as separate lines. Do not interpolate a filename or chat text. Leave the starting directory at its default.
+
+```sh
+python3 ~/Documents/family-voice/shortcut.py
+open shortcuts://
+```
+
+4. Add **a-Shell → Get File** for **voice-result.txt** in the default directory. Use **Get Text from Input** then **Show Result**. The script also prints the summary in a-Shell. If control stays there, return manually. Check the console if Execute Command itself failed. A previous result file may be stale if Python never started.
+5. Open WhatsApp → group info → Export Chat → Attach Media → Send to family card. Approve app switching and local file access. Stay foregrounded, unlocked and online. Wait for the counts. After the first successful upload, use the parent Yoto app to link this playlist to the dedicated MYO card. Later imports update its saved ID.
+
+[Upstream a-Shell instructions](https://github.com/holzschu/a-shell#shortcuts) document Put/Get File, the shared $SHORTCUTS directory and In App execution. The extension has fewer libraries. Use the main app for Python, SQLite and HTTPS. App switching and large Share Sheet transfers may be suspended. No background task runs. Retry the same export or run `python3 ~/Documents/family-voice/shortcut.py` while the staged voice.zip exists. The script removes only that ZIP on success. Delete abandoned staging files manually. WhatsApp and Files control their own copies.
+
+## Maintenance
+
+State and originals live under ~/Documents/FamilyVoice, credentials under ~/Library/FamilyVoice. Use the main README commands from ~/Documents/family-voice. Back up to ~/Documents/backup.zip and move it somewhere protected before deleting the app. On a replacement phone restore before setup, then authenticate again. Reinstalling a-Shell can erase everything in its sandbox.
+
+If Yoto rejects OPUS, check list for the pending ID. In a-Shell try `pkg install ffmpeg` and `python3 voice.py conversion 3` for ID 3. Run the printed command after checking its paths. Listen to the resulting fallback MP3. Run `python3 voice.py converted 3` and then `python3 voice.py sync`. The app deletes the fallback on success and keeps the original. If interrupted after uploading, try sync first. WebAssembly codec availability and memory vary by build. This fallback requires real-device testing.

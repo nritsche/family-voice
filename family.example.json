@@ -1,9 +1,0 @@
-{
-  "yoto_client_id": "YOUR_YOTO_PUBLIC_CLIENT_ID",
-  "card_title": "Family Voice Card",
-  "child_name": "Sam",
-  "admin_telegram_id": 123456789,
-  "max_seconds": 180,
-  "slots": [],
-  "card_order": []
-}
