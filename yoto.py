@@ -21,6 +21,10 @@ class Stop(Exception):
     pass
 
 
+class Pending(Stop):
+    """Yoto has not supplied playable media yet."""
+
+
 def save(path: Path, data):
     temp = path.with_suffix(".tmp")
     with temp.open("w") as f:
@@ -188,9 +192,10 @@ class Client:
                 "update notes set upload=?,stage='transcoding' where id=?",
                 (upload, row["id"]),
             )
-        for poll in range(30):
-            if poll % 5 == 0 or poll == 29:
-                progress(f"Checking Yoto transcoding ({poll + 1}/30)…")
+        attempts = 1 if row["upload"] else 30
+        for poll in range(attempts):
+            if poll % 5 == 0 or poll == attempts - 1:
+                progress(f"Checking Yoto transcoding ({poll + 1}/{attempts})…")
             try:
                 t = (
                     self.call(
@@ -218,8 +223,9 @@ class Client:
                     (json.dumps(media), row["id"]),
                 )
                 return media
-            time.sleep(2)
-        raise Stop("Transcoding pending. Retry sync or inspect status")
+            if poll + 1 < attempts:
+                time.sleep(2)
+        raise Pending("Transcoding pending. Retry sync or inspect status")
 
 
 def publish(db, client, cfg, chapters, mapping, size, duration):
@@ -279,7 +285,8 @@ def publish(db, client, cfg, chapters, mapping, size, duration):
 def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
     chapters: list = []
     mapping = {}
-    size = duration = held = 0
+    size = duration = held = pending = 0
+    published = {entry[0] for entry in get(db, "published", {}).values()}
     total = db.execute("select count(*) from notes where excluded=0").fetchone()[0]
     progress(f"Preparing {total} recordings for Yoto…")
     for number, row in enumerate(ordered(db, cfg["priority"]), 1):
@@ -301,7 +308,16 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
             if path.stat().st_size > 100000000:
                 held += 1
                 continue
-            media = client.upload(db, row, path, cfg["loudnorm"])
+            try:
+                media = client.upload(db, row, path, cfg["loudnorm"])
+            except Pending:
+                if row["sha"] in published:
+                    raise Stop(
+                        "Previously published recording pending. Keeping playlist unchanged."
+                    )
+                pending += 1
+                progress(f"Recording ID {row['id']} still pending · continuing")
+                continue
         if (
             media["duration"] > 3600
             or media["fileSize"] > 100000000
@@ -346,6 +362,11 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
             )
         )
         mapping[chapter] = [row["sha"], title]
+    if pending and not chapters:
+        raise Stop("No ready tracks yet. Retry sync later. Playlist unchanged.")
     publish(db, client, cfg, chapters, mapping, size, duration)
+    if pending:
+        progress(f"{pending} pending · run sync again later")
+        return dict(tracks=len(chapters), held=held, pending=pending)
     progress(f"Sync complete · {len(chapters)} tracks · {held} held")
     return dict(tracks=len(chapters), held=held)

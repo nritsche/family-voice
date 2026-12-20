@@ -493,3 +493,48 @@ class Family(unittest.TestCase):
         self.assertEqual(text.count("Uploading 9 bytes"), 1)
         for private in ["Grandpa", "a.opus", "https://", "Pop", "synthetic"]:
             self.assertNotIn(private, text)
+
+    def test_partial_publish(self):
+        self.ingest()
+        self.run_sync()
+        self.make(line("b.ogg", 18), **{"b.ogg": "B"})
+        self.ingest()
+        original = self.api
+
+        def pending(path, body=None):
+            if "transcoded" in path:
+                return {}
+            return original(path, body)
+
+        with (
+            patch.object(self, "api", side_effect=pending),
+            patch("yoto.time.sleep") as sleep,
+        ):
+            self.assertEqual(self.run_sync(), dict(tracks=1, held=0, pending=1))
+            self.assertEqual(sleep.call_count, 29)
+            sleep.reset_mock()
+            self.assertEqual(self.run_sync()["pending"], 1)
+            sleep.assert_not_called()
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.run_sync()["tracks"], 2)
+        self.assertEqual(self.puts, 2)
+        self.assertEqual(self.posts, 2)
+
+    def test_first_publish_with_pending(self):
+        self.make(line() + line("b.ogg", 18), **{"a.opus": "A", "b.ogg": "B"})
+        self.ingest()
+        self.db.execute(
+            "update notes set upload='waiting',stage='transcoding' where id=2"
+        )
+        original = self.api
+
+        def pending(path, body=None):
+            if "/waiting/" in path:
+                return {}
+            return original(path, body)
+
+        with patch.object(self, "api", side_effect=pending):
+            self.assertEqual(self.run_sync(), dict(tracks=1, held=0, pending=1))
+        self.assertEqual(core.get(self.db, "card"), "ours")
+        self.assertEqual(self.run_sync()["tracks"], 2)
+        self.assertEqual(self.puts, 1)
