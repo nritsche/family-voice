@@ -54,11 +54,35 @@ def setup(home, config):
     )
 
 
+def forget_deleted_playlist(db, client):
+    """Only retire the binding after explicit deletion and a library check."""
+    card = get(db, "card")
+    marker = get(db, "marker")
+    if not card or not marker or get(db, "creating"):
+        raise Stop("No confirmed playlist binding. Run sync instead.")
+    cards = client.call("/content/mine")["cards"]
+    if not isinstance(cards, list) or any(
+        not c.get("cardId")
+        or c["cardId"] == card
+        or (c.get("metadata") or {}).get("description") == marker
+        for c in cards
+    ):
+        raise Stop("Cannot confirm deletion. Check the Yoto library. Nothing changed.")
+    # Single atomic statement. A fresh marker prevents adoption of an old copy.
+    db.execute(
+        "delete from settings where k in ('card','marker','version','published')"
+    )
+    print(
+        "Cleared deleted playlist binding. Creating a replacement from the archive.",
+        flush=True,
+    )
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in "setup doctor finish sync list status ios preflight observe retry-create".split():
+    for cmd in "setup doctor finish sync recover-deleted list status ios preflight observe retry-create".split():
         sub.add_parser(cmd)
     sub.add_parser("auth").add_argument("--monitor", action="store_true")
     sub.add_parser("listen").add_argument("device")
@@ -252,8 +276,10 @@ def main():
             elif cmd == "ios":
                 counts = ios(db, folder, client, cfg)
                 print("Done. " + " · ".join(f"{n} {k}" for k, n in counts.items()))
-            elif cmd in ("import", "sync"):
+            elif cmd in ("import", "sync", "recover-deleted"):
                 guard()
+                if cmd == "recover-deleted":
+                    forget_deleted_playlist(db, client)
                 if cmd == "import":
                     print(ingest(db, folder, args.file, cfg, args.dry_run, guard))
                     if args.dry_run or args.local:

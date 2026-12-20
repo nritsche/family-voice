@@ -72,3 +72,7 @@ Each recording gets a separate chapter with one track. [Yoto limits](https://us.
 MIT fork of [vidhimehta/family-voice-card](https://github.com/vidhimehta/family-voice-card/tree/83a54f090e4aa023d5b9eb181ba0b349ece8b252). Upstream copyright and license retained. Adapted the PKCE parameters, media and card workflow and pixel portraits. See [AGENTS.md](AGENTS.md) for checks and contribution workflow.
 
 Import and sync print progress to standard error. The Shortcut retains its short final summary. Recording numbers count the eligible archive entries, including previously uploaded recordings. Transcoding counters show polling attempts, not a percent or time estimate.
+
+### If you deleted the dedicated playlist
+
+Only after confirming deletion in the original Yoto account, run `python3 voice.py recover-deleted`. The command refuses recovery if the library still lists the saved ID or description marker. It retires the old binding and syncs using existing media and upload checkpoints. If interrupted, run normal sync. Link the replacement playlist to your MYO card once. A missing playlist in a different account is not proof of deletion.
