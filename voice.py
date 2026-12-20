@@ -20,15 +20,16 @@ from yoto import Client, Stop, save, sync
 def setup(home, config):
     if config.exists():
         raise Stop("Already configured")
-    group = input("Playlist / group name: ").strip()
+    group = input("Yoto playlist title: ").strip()
     client = input("Public Yoto client ID: ").strip()
     order = input("Date order [dmy/mdy/ymd]: ").strip() or "dmy"
     people = {}
-    while name := input("Exact sender (blank to end): ").strip():
+    while name := input(
+        "Exact sender (blank for everyone if none entered, otherwise finish): "
+    ).strip():
         people[clean(name)] = input("Display alias (optional): ").strip()
     if (
         len(group) > 140
-        or not people
         or not group
         or not client
         or order not in ("dmy", "mdy", "ymd")
@@ -41,6 +42,7 @@ def setup(home, config):
             client=client,
             order=order,
             people=people,
+            everyone=not people,
             priority=False,
             archive="audio",
             archive_mb=2000,

@@ -459,3 +459,15 @@ class Family(unittest.TestCase):
         with self.assertRaises(yoto.Stop):
             self.run_sync()
         self.assertEqual(self.posts, 1)
+
+    def test_everyone(self):
+        cfg = self.root / "everyone.json"
+        with patch("builtins.input", side_effect=["My playlist", "test", "dmy", ""]):
+            voice.setup(self.root, cfg)
+        self.cfg = json.loads(cfg.read_text())
+        self.make(
+            line() + line("b.ogg", sender="New member"), **{"a.opus": "A", "b.ogg": "B"}
+        )
+        self.assertEqual(self.ingest()["new"], 2)
+        self.run_sync()
+        self.assertEqual(self.cards[0]["title"], "My playlist")

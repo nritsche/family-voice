@@ -12,7 +12,7 @@ Export a WhatsApp group with media on an iPhone. A Shortcut passes its ZIP to a-
 
 ## Daily use
 
-Only export the intended group. The configured group name labels the playlist. WhatsApp text exports lack a trustworthy group ID and sender names can be imitated. Use trusted exports, get consent and check material for young listeners. The allowlist applies to incoming messages. Removing a sender leaves archived tracks in place. Exclude individual IDs to remove them from the next playlist.
+Leave the first sender blank at setup to include everyone. This sets `"everyone": true` and uses people for optional aliases. Existing restricted configurations remain restricted. Only export the intended group. The configured group name labels the playlist. WhatsApp text exports lack a trustworthy group ID and sender names can be imitated. Use trusted exports, get consent and check material for young listeners. The allowlist applies to incoming messages. Removing a sender leaves archived tracks in place. Exclude individual IDs to remove them from the next playlist.
 
 Run commands from the extracted source directory with Python 3.10+ and SQLite. No pip packages are needed for normal use.
 

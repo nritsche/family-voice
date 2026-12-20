@@ -186,7 +186,7 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
             if not entry:
                 continue
             stamp, sender, file, ext = entry
-            if sender not in cfg["people"]:
+            if cfg.get("everyone") is not True and sender not in cfg["people"]:
                 continue
             item = names.get(file)
             if not item or not item.file_size:
