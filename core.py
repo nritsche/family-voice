@@ -147,6 +147,7 @@ def connect(home: Path):
     db.row_factory = sqlite3.Row
     db.executescript("""
     CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,sha TEXT UNIQUE,stamp TEXT,sender TEXT,ext TEXT,size INTEGER,heard INTEGER DEFAULT 0,excluded INTEGER DEFAULT 0,position INTEGER DEFAULT 0,upload TEXT,media TEXT,stage TEXT DEFAULT 'queued');
+    CREATE TABLE IF NOT EXISTS removed(sha TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
     """)
     return db
@@ -182,6 +183,11 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
     counts = dict(new=0, duplicate=0, missing=0)
     seen: set[str] = set()
     hashes: set[str] = set()
+    # Never recycle a removed ID in a later destructive command.
+    highest = max(
+        get(db, "last_removed_id", 0),
+        db.execute("select coalesce(max(id),0) from notes").fetchone()[0],
+    )
     used = db.execute("select coalesce(sum(size),0) from notes").fetchone()[0]
     tmp = folder / ".incoming"
     if not dry:
@@ -223,6 +229,9 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
             try:
                 with z.open(item) as src, open(os.devnull if dry else tmp, "wb") as out:
                     sha = copy_digest(src, out)
+                if db.execute("select 1 from removed where sha=?", (sha,)).fetchone():
+                    counts["ignored"] = counts.get("ignored", 0) + 1
+                    continue
                 known = db.execute("select * from notes where sha=?", (sha,)).fetchone()
                 if known or sha in hashes:
                     if known and not dry and not audio(folder, known).exists():
@@ -235,9 +244,10 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
                     raise OSError()
                 if not dry:
                     tmp.replace(folder / (sha + "." + ext))
+                    highest += 1
                     db.execute(
-                        "insert into notes(sha,stamp,sender,ext,size) values(?,?,?,?,?)",
-                        (sha, stamp, sender, ext, item.file_size),
+                        "insert into notes(id,sha,stamp,sender,ext,size) values(?,?,?,?,?,?)",
+                        (highest, sha, stamp, sender, ext, item.file_size),
                     )
                 counts["new"] += 1
             finally:
