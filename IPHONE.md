@@ -57,3 +57,13 @@ The first command previews. Confirmation permanently removes the selected archiv
 If you want **no tracks left** and a playlist exists, delete only the dedicated playlist in the Yoto app, then add `--playlist-deleted` to the confirmed command with every published ID selected. This verifies absence, retires the binding and requires linking again after the next playlist creation. Never use this option merely because a different account shows an empty library.
 
 The app cannot erase other copies. Remove test.zip and other old exports, abandoned $SHORTCUTS/voice.zip, old backups, WhatsApp test messages and media as appropriate. Check Recently Deleted in Files. A backup from before cleanup may reintroduce deleted recordings. Check playback online after a refresh. Playlist removal does not guarantee deletion from Yoto storage, offline players, other participants' phones or OS backups.
+
+## If a-Shell actions are unavailable
+
+Use the built-in Save File and URL actions. Keep the existing code folder at ~/Documents/family-voice. In Files, create an empty **YotoInbox** folder directly in **On My iPhone → a-Shell**. Only put disposable WhatsApp export copies there.
+
+1. Receive one ZIP from the Share Sheet. Remove Set Name. Set **Save File** input directly to the **Shortcut Input** variable. Turn **Ask Where To Save** off. Tap the blue destination folder and select **On My iPhone → a-Shell → YotoInbox**. Leave Subpath empty. Disable overwrite so a failed import stays available.
+2. Add **URL** with exactly `ashell:python3%20~/Documents/family-voice/shortcut.py%20--inbox`. Keep the URL fixed. Add **Open URLs** using that URL.
+3. Export with media. Keep a-Shell in the foreground. Expect a summary in the terminal. The script processes exactly one ZIP, with any filename, and removes that staging copy after success. An error, unmatched audio, missing media or multiple ZIPs may leave the ZIP for inspection. Move any retained copies out of the inbox before sharing again. To resume, leave only the intended export and run `python3 ~/Documents/family-voice/shortcut.py --inbox`.
+
+Run `python3 ~/Documents/family-voice/shortcut.py --check` for local read-only diagnostics. It checks voice.zip and numbered variants in a-Shell Documents and ZIPs in YotoInbox. Compare the latest eligible attachment time with the new voice message. Unmatched counts include unrelated audio files. A previously purged recording matched the same audio bytes by SHA-256. Removing a WhatsApp message does not create that fingerprint. No audio or messages are sent during the check. Times are local to the export. Keep the terminal output private.
