@@ -1,52 +1,133 @@
-# iPhone setup
+# Set up Family Voice on your iPhone
 
-1. Install the full **a-Shell** from the App Store and launch it once. In Files, download the source ZIP, tap to expand it, then move the folder containing voice.py directly into **On My iPhone → a-Shell**. Name that folder **family-voice**. Keep it separate from **FamilyVoice**, which will hold your data.
-2. Open the [Yoto dashboard](https://dashboard.yoto.dev/) in Safari using the parent account. Register a **public client**, enable user:content:manage and offline_access where offered, and register exactly `http://127.0.0.1:8787/callback`. Copy the client ID. No secret is needed. See [Yoto native PKCE](https://yoto.dev/authentication/headless-cli-auth/).
-3. In a-Shell enter the following one line at a time.
+[Home](README.md) · [Already installed? Send a message](#5-send-your-first-message) · [Troubleshooting](#troubleshooting)
 
-```sh
-cd ~/Documents/family-voice
-python3 voice.py doctor
-python3 voice.py setup
-python3 voice.py auth
-```
+You need WhatsApp, Apple Shortcuts, Files, Safari, the Yoto app, a parent account and a Make Your Own card. You can do everything on your phone. The first four steps are one-time setup.
 
-Use Python 3.10 or newer. Confirm SQLite and TLS load. Enter any Yoto playlist title, client ID and date order. Leave the first sender blank to import everyone, including future participants. For a restricted list enter exact sender names and finish with a blank name. Your WhatsApp group keeps its existing name. Check the export carefully because the app cannot verify which group it came from. Use aliases to avoid uploading full names. Check that the **FamilyVoice** folder appears in Files. If a-Shell does not expose SHORTCUTS and the folder is missing, verify the paths before importing.
+## 1. Download Family Voice
 
-4. Copy the full authorization URL printed by auth into Safari. Sign in and consent. The browser should end at a failed loopback page since no local server is listening. Tap the address bar and copy the entire attempted URL including code and state. Return to a-Shell. If it restarted, change directory again. Run `python3 voice.py finish` and paste at the hidden prompt. Do not paste into a shell command, screenshot or share the URL. Clear the clipboard. If Safari hides the URL try another iOS browser or restart auth. The verifier survives suspension, expires locally after 15 minutes and is replaced on a new auth. Expired or revoked refresh credentials require repeating auth and finish.
-5. For initial validation export a small synthetic group with media and save a copy as **test.zip** in a-Shell via Files. Run `python3 voice.py import ~/Documents/test.zip --dry-run` and check new and missing counts. Delete that copy in Files when finished.
+1. Install the full [a-Shell](https://apps.apple.com/app/id1473805438) and open it once. This gives you a place to run the commands below.
+2. In Safari, tap **[Download Family Voice ZIP](https://codeload.github.com/nritsche/family-voice/zip/refs/heads/main)**. Open **Files → Downloads** and tap the ZIP to unpack it.
+3. Press and hold the extracted **family-voice-main** folder, choose **Rename**, and enter **family-voice**. Move the whole folder to **On My iPhone → a-Shell**. Open it and check that you see **voice.py** directly inside.
+4. Go back to **On My iPhone → a-Shell**. Tap **… → New Folder** and name it **YotoInbox**. Leave it empty. It belongs beside **family-voice**.
 
-## Recommended Share Sheet Shortcut
-
-Use the built-in Save File and URL actions. Keep the existing code folder at ~/Documents/family-voice. In Files, create an empty **YotoInbox** folder directly in **On My iPhone → a-Shell**. Only put disposable WhatsApp export copies there.
-
-1. In Shortcuts, create Send to Yoto. Enable Show in Share Sheet for files. Receive one ZIP from the Share Sheet. Remove Set Name. Set **Save File** input directly to the **Shortcut Input** variable. Turn **Ask Where To Save** off. Tap the blue destination folder and select **On My iPhone → a-Shell → YotoInbox**. Leave Subpath empty. Disable overwrite so a failed import stays available.
-2. Add **URL** with exactly `ashell:python3%20~/Documents/family-voice/shortcut.py%20--inbox`. Keep the URL fixed. Add **Open URLs** using that URL.
-3. Export with media. Keep a-Shell in the foreground. Expect a summary in the terminal. The script processes exactly one ZIP, with any filename, and removes that staging copy after success. An error, unmatched audio, missing media or multiple ZIPs may leave the ZIP for inspection. Move any retained copies out of the inbox before sharing again. To resume, leave only the intended export and run `python3 ~/Documents/family-voice/shortcut.py --inbox`.
-
-Run `python3 ~/Documents/family-voice/shortcut.py --check` for local read-only diagnostics. It checks voice.zip and numbered variants in a-Shell Documents and ZIPs in YotoInbox. Compare the latest eligible attachment time with the new voice message. Unmatched counts include unrelated audio files. A previously purged recording matched the same audio bytes by SHA-256. Removing a WhatsApp message does not create that fingerprint. No audio or messages are sent during the check. Times are local to the export. Keep the terminal output private.
-
-## Alternative using a-Shell actions
-
-Use Apple's Shortcuts editor. This is a manual recipe. No unsigned shortcut file needs installing.
-
-1. Create **Send to family card**. Enable **Show in Share Sheet**, receiving Files or Archives. Stop if no input is supplied. Allow one WhatsApp ZIP per invocation.
-2. Add **Set Name** on Shortcut Input and set the complete filename to **voice.zip**. Use **a-Shell → Put File** with that renamed result and the default shared Shortcuts directory. Overwrite only this staging copy. If prompted to replace a failed export, finish recovering it first.
-3. Add **a-Shell → Execute Command**. Force **In App**. Enter the two fixed commands below as separate lines. Do not interpolate a filename or chat text. Leave the starting directory at its default.
+In a-Shell, paste the command below and press **Return**. Do that for each command in this guide. Wait for the prompt ending in `$` before starting another command unless the app asks you a question.
 
 ```sh
-python3 ~/Documents/family-voice/shortcut.py
-open shortcuts://
+python3 ~/Documents/family-voice/voice.py doctor
 ```
 
-4. Add **a-Shell → Get File** for **voice-result.txt** in the default directory. Use **Get Text from Input** then **Show Result**. The script also prints the summary in a-Shell. If control stays there, return manually. Check the console if Execute Command itself failed. A previous result file may be stale if Python never started.
-5. Open WhatsApp → group info → Export Chat → Attach Media → Send to family card. Approve app switching and local file access. Stay foregrounded, unlocked and online. Wait for the counts. After the first successful upload, use the parent Yoto app to link this playlist to the dedicated MYO card. Later imports update its saved ID.
+Check that Python, SQLite and secure connections (TLS) are available. If you see “No such file”, check the folder location before continuing.
 
-[Upstream a-Shell instructions](https://github.com/holzschu/a-shell#shortcuts) document Put/Get File, the shared $SHORTCUTS directory and In App execution. The extension has fewer libraries. Use the main app for Python, SQLite and HTTPS. App switching and large Share Sheet transfers may be suspended. No background task runs. Retry the same export or run `python3 ~/Documents/family-voice/shortcut.py` while the staged voice.zip exists. The script removes only that ZIP on success. Delete abandoned staging files manually. WhatsApp and Files control their own copies.
+## 2. Register with Yoto
+
+Open the [Yoto developer dashboard](https://dashboard.yoto.dev/) in Safari. Sign in with the parent account that owns the card. Create an application and use these settings.
+
+| Field | What to enter |
+| --- | --- |
+| Name | Family Voice |
+| Description | Add family voice messages to my Make Your Own playlist |
+| Application Type | **Public Client** |
+| Allowed Callback URLs | Paste the exact address below |
+| Scopes | **user:content:manage** and **offline_access** if shown |
+
+```text
+http://127.0.0.1:8787/callback
+```
+
+Leave optional logo, logout and privacy URLs blank. Save the application and copy its **Client ID**. You do not need a client secret.
+
+## 3. Connect your account
+
+Run this in a-Shell.
+
+```sh
+python3 ~/Documents/family-voice/voice.py setup
+```
+
+| Prompt | Your answer |
+| --- | --- |
+| Yoto playlist title | Any title, such as **Messages from home**. Keep your WhatsApp group name as it is. |
+| Public Yoto client ID | Paste the ID from step 2. |
+| Date order | Enter `dmy` for 21/12/2026, `mdy` for 12/21/2026 or `ymd` for 2026/12/21. |
+| Exact sender | **Press Return on the first blank line to include everyone**, including future members. To limit senders, enter each exact WhatsApp name and optional nickname, then finish with a blank name. |
+
+Next, generate a private sign-in link.
+
+```sh
+python3 ~/Documents/family-voice/voice.py auth
+```
+
+1. Copy the entire link printed by a-Shell into Safari. Sign in and approve access.
+2. **Safari may say it cannot connect to 127.0.0.1. This is expected.** Leave this tab open.
+3. Return to a-Shell and run the following command.
+
+```sh
+python3 ~/Documents/family-voice/voice.py finish
+```
+
+4. Switch back to the Safari tab. Tap the address bar, select all and copy the full address, including the long part after `?`. Keep it private.
+5. Return to a-Shell. At **Paste full redirect URL**, paste once and press **Return**. The paste is invisible. Look for **Authenticated**. Copy some harmless text to replace the private address on your clipboard.
+
+If interrupted, finish within 15 minutes or repeat from `auth`. A Yoto “Oops” page before the redirect is a different error. Check the client type, ID, permissions and exact callback address in step 2.
+
+## 4. Create the Send to Yoto Shortcut
+
+Open **Shortcuts**, tap **+** and name it **Send to Yoto**. Tap the **ⓘ** details button and enable **Show in Share Sheet**. Make sure the input includes **Files**. Choose **Stop and Respond** for no input if offered.
+
+Add these three Apple actions in order. Search for each action by name.
+
+1. **Save File** — Press and hold the input field and choose **Shortcut Input**. A tap may open a file picker. The action should read **Save Shortcut Input to YotoInbox**. Tap the arrow to expand settings, turn **Ask Where To Save** off, then tap the blue destination folder and select **On My iPhone → a-Shell → YotoInbox**. Leave **Subpath** empty and **Overwrite If File Exists** off. Skip **Set Name**. A fixed file such as `voice.zip` can import an old chat every time.
+2. **URL** — Paste this whole line into the URL field.
+
+   ```text
+   ashell:python3%20~/Documents/family-voice/shortcut.py%20--inbox
+   ```
+
+3. **Open URLs** — Use the blue **URL** from the previous action. Save the Shortcut.
+
+## 5. Send your first message
+
+1. Start with a small trusted group and a spoken message you want to keep. **The export can include older audio too.** For a private preview, see below.
+2. In WhatsApp, open the group, tap its name and choose **Export Chat → Attach Media → Send to Yoto**. Scroll down in the Share Sheet if needed.
+3. Allow file access and opening a-Shell if asked. Keep a-Shell open and the phone unlocked until the summary appears. Check the new recording and track counts. The Shortcut removes its inbox copy after a successful import.
+4. In the Yoto app, find your playlist under **Make Your Own**, check the audio and choose **Link to a Card**. Follow the prompts with your dedicated card. Linking can replace what was previously on that card.
+
+**Next time, repeat steps 2 and 3 only.** New recordings go onto the same playlist. Re-exporting the same audio should add zero new tracks.
+
+## Troubleshooting
+
+| What happened | What to do |
+| --- | --- |
+| It asks where to save or keeps importing old audio | Recheck **Save File** in step 4. Long-press the input to select the variable. |
+| Found two ZIPs | Move the extra ZIP out of YotoInbox. Leave only the desired export and run the resume command below. |
+| No new tracks | Check the latest attachment time with the preview command. Identical audio, purged recordings and silent clips can be skipped. |
+| Missing media | Export again with **Attach Media**. Move the previous copy out of the inbox first. |
+| Transcoding pending | Run the sync command below later. No need to export again. |
+| Shortcuts opens after importing | [Disable optional notifications](#notifications-and-listening-order) to stay in a-Shell. |
+| No module named adapters | Check that you moved the entire folder. Use the full commands below even when the prompt says `[~group]`. |
+
+**Preview without uploading** — Save one export manually to YotoInbox using **Save to Files** instead of **Send to Yoto**. Check dates and counts locally. Move the ZIP out afterwards or run the resume command to publish.
+
+```sh
+python3 ~/Documents/family-voice/shortcut.py --check
+```
+
+**Resume an import** with exactly one ZIP in YotoInbox.
+
+```sh
+python3 ~/Documents/family-voice/shortcut.py --inbox
+```
+
+**Retry publication** after an upload delay.
+
+```sh
+python3 ~/Documents/family-voice/voice.py sync
+```
 
 ## Maintenance
 
-State and originals live under ~/Documents/FamilyVoice, credentials under ~/Library/FamilyVoice. Use the main README commands from ~/Documents/family-voice. Back up to ~/Documents/backup.zip and move it somewhere protected before deleting the app. On a replacement phone restore before setup, then authenticate again. Reinstalling a-Shell can erase everything in its sandbox.
+State and originals live under ~/Documents/FamilyVoice, credentials under ~/Library/FamilyVoice. Use the [command reference](REFERENCE.md) from ~/Documents/family-voice. Back up to ~/Documents/backup.zip and move it somewhere protected before deleting the app. On a replacement phone restore before setup, then authenticate again. Reinstalling a-Shell can erase everything in its sandbox.
 
 If Yoto rejects OPUS, check list for the pending ID. Check the bundled encoder with `ffmpeg -version`, then use `python3 voice.py conversion 3` for ID 3. Run the printed command after checking its paths. Listen to the resulting fallback MP3. Run `python3 voice.py converted 3` and then `python3 voice.py sync`. The app deletes the fallback on success and keeps the original. If interrupted after uploading, try sync first. WebAssembly codec availability and memory vary by build. This fallback requires real-device testing.
 
@@ -74,14 +155,14 @@ The app cannot erase other copies. Remove test.zip and other old exports, abando
 Keep the existing Send to Yoto Shortcut with the **--inbox** URL. The final message contains counts only. You can also display it as an iOS banner.
 
 1. Make a separate Apple Shortcut named exactly **YotoResult**. Add **Show Notification**. Long-press the notification text and choose **Shortcut Input** as the variable. If needed, enable receiving text in Details to expose the input. Turn off Play Sound if desired. This Shortcut must not open a-Shell or call itself.
-2. Run the following in a-Shell, one line at a time. The test uses synthetic sound locally and opens the new Shortcut. Allow switching apps and notifications if prompted.
+2. Enabling banners opens Shortcuts after each import. To keep a-Shell on screen, leave notifications off. To enable them, run these commands individually. The test uses synthetic sound locally and opens the new Shortcut. Allow switching apps and notifications if prompted.
 
 ```sh
 cd ~/Documents/family-voice
-python3 voice.py preferences --order unheard --notifications on --silence on
+python3 voice.py preferences --notifications on
 python3 shortcut.py --test
 ```
 
 Look for **Yoto test · Silence check passed** in a-Shell and as a banner. If unavailable, check Shortcuts notification permission and the exact Shortcut name. If the detector is unavailable, normal uploads continue. Turn off the banner with `python3 voice.py preferences --notifications off`. This opens Apple's Shortcuts app using its run-shortcut URL. Switching to Shortcuts occurs after processing. There is no background service. Detailed errors remain in a-Shell.
 
-Use `python3 voice.py queue` to see recording IDs in priority order. After listening, use `python3 voice.py heard 3 --sync` with the correct ID. Undo using `python3 voice.py unheard 3 --sync`. Omit --sync to batch changes until your next import. When every recording is marked heard the newest comes first. A reordering can change chapter numbers. The player controls actual resume and offline cache. Silence screening and recovery are described in [README](README.md#silence-checks).
+Use `python3 voice.py queue` to see recording IDs in priority order. After listening, use `python3 voice.py heard 3 --sync` with the correct ID. Undo using `python3 voice.py unheard 3 --sync`. Omit --sync to batch changes until your next import. When every recording is marked heard the newest comes first. A reordering can change chapter numbers. The player controls actual resume and offline cache. Silence screening and recovery are described in [the reference](REFERENCE.md#silence-checks).

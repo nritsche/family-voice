@@ -1,10 +1,12 @@
 # Acceptance backlog
 
-All boxes are **unverified**. Use invented names, synthetic tones or consented test clips and a spare MYO card. Keep exports, tokens, signed URLs and player identifiers out of reports. Record device and app versions, counts, timing and sanitized error classes only.
+Checked items reflect user reports from one iPhone. Unchecked scenarios still need testing. Use invented names, synthetic tones or consented test clips and a spare MYO card. Keep exports, tokens, signed URLs and player identifiers out of reports. Record device and app versions, counts, timing and sanitized error classes only.
 
 ## Phone and Yoto
 
-- [ ] Verify a-Shell doctor, Python imports, SQLite locking, TLS trust, Files paths, Put/Get File names and In App return to Shortcuts. Confirm a forced failure displays failure.
+- [x] Import a WhatsApp export through Save File → YotoInbox and update an existing playlist with two new recordings. Confirm the staged ZIP is removed.
+- [x] Run the synthetic silence self-test and see the YotoResult notification.
+- [ ] Verify a-Shell doctor, Python imports, SQLite locking, TLS trust, Files paths, inbox permissions and recovery after app suspension. Confirm a forced failure displays failure.
 - [ ] Test Safari PKCE through app suspension, complete callback visibility, hidden paste and later refresh. Revoke and reauthenticate. Check that logs, source and backup contain no tokens.
 - [ ] Export a small iPhone group with an allowed and a denied sender, unrelated photo, text, localized timestamp and multiple voice notes. Compare dry-run counts, archive and chronological list. Check missing media and a smaller follow-up export.
 - [ ] Test direct Ogg/Opus, MP3 and M4A upload, actual transcode response, normalization and fallback conversion. Compare intelligibility and volume. Check no unrelated media reached Yoto.
