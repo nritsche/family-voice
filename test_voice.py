@@ -588,3 +588,45 @@ class Family(unittest.TestCase):
                 with self.assertRaises(yoto.Stop):
                     voice.forget_deleted_playlist(self.db, self.client)
             self.assertEqual(before, list(self.db.execute("select * from settings")))
+
+    def test_existing_upload_fallback(self):
+        from email.message import Message
+        from urllib.error import HTTPError
+
+        self.ingest()
+        self.db.execute("update notes set upload='existing',stage='transcoding'")
+        original = self.api
+        checks = []
+
+        def check(path, body=None):
+            if "/existing/" in path:
+                checks.append(path)
+                if path.endswith("true"):
+                    raise HTTPError("https://example.invalid", 404, "", Message(), None)
+                return original(path.replace("false", "true"))
+            return original(path, body)
+
+        with patch.object(self, "api", side_effect=check):
+            self.assertEqual(self.run_sync()["tracks"], 1)
+            self.run_sync()
+        self.assertEqual(
+            checks,
+            [
+                "/media/upload/existing/transcoded?loudnorm=" + mode
+                for mode in ("true", "false")
+            ],
+        )
+        self.assertEqual(self.puts, 0)
+        self.assertEqual(self.posts, 1)
+
+    def test_sanitized_transcode_status(self):
+        self.assertEqual(
+            yoto.transcode_summary({}, {"status": "FAILED", "message": "secret"}),
+            "status failed · no audio hash",
+        )
+        self.assertEqual(
+            yoto.transcode_summary({"error": "secret"}, {}), "service reported an error"
+        )
+        self.assertEqual(
+            yoto.transcode_summary({}, {"state": "private"}), "no audio hash"
+        )
