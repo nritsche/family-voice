@@ -18,3 +18,9 @@ All boxes are **unverified**. Use invented names, synthetic tones or consented t
 - [ ] Identify actual model, ARM ABI, RAM, storage, OS and systemd controllers. Follow LINUX.md. Record baseline and trial DNS latency, timeouts, swap, CPU, peak RSS and FTL health. Abort on regression.
 - [ ] Verify low-resource deferral, disk limits, interruption, recovery and unit rollback. Confirm no listening sockets and no DNS configuration changes.
 - [ ] On compatible hardware test optional WSS subscription, actual topic spelling, card/track matching and paused position. Check skipped tracks stay unheard and cached stale events are ignored where distinguishable.
+
+## New inbox features
+
+- [ ] Run the synthetic detector and YotoResult test on iPhone. Confirm the banner arrives without revealing names or file paths. Test an empty inbox and an ordinary export.
+- [ ] Import a silent clip and a short spoken one. Confirm silent audio remains archived, speech plays, and repeated imports skip silent clips. Check force-audio with a known false positive.
+- [ ] Verify manual heard and unheard publishing, partial progress, same-time ordering and newest first when all are heard. Confirm player resume behavior separately.

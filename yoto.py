@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from urllib import error, parse, request
 
+from audio_check import silent
 from avatar import icon
 from core import MIME, audio, copy_digest, get, ordered, progress, put
 
@@ -549,12 +550,15 @@ def publish(db, client, cfg, chapters, mapping, size, duration):
 def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
     chapters: list = []
     mapping = {}
-    size = duration = held = pending = errors = 0
+    size = duration = held = pending = errors = skipped = 0
+    warned = False
     published = {entry[0] for entry in get(db, "published", {}).values()}
     total = db.execute("select count(*) from notes where excluded=0").fetchone()[0]
     progress(f"Preparing {total} recordings for Yoto…")
     for number, row in enumerate(ordered(db, cfg["priority"]), 1):
         guard()
+        if row["stage"] == "silent":
+            continue
         if row["size"] > 100000000 or len(chapters) >= 100 or size >= 500000000:
             held += 1
             continue
@@ -566,6 +570,27 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
             with path.open("rb") as f:
                 if copy_digest(f) != row["sha"]:
                     raise Stop("Archive checksum mismatch")
+            if (
+                cfg.get("silence_check", True)
+                and not cfg.get("pi")
+                and row["stage"] in ("queued", "error")
+                and row["sha"] not in published
+                and row["size"] <= 2_000_000
+                and not get(db, "force:" + row["sha"], False)
+            ):
+                quiet = silent(path)
+                if quiet:
+                    db.execute(
+                        "update notes set stage='silent' where id=?", (row["id"],)
+                    )
+                    progress(f"Recording ID {row['id']} appears silent · kept locally")
+                    skipped += 1
+                    continue
+                if quiet is None and not warned:
+                    progress(
+                        "Silence check inconclusive · continuing normal processing"
+                    )
+                    warned = True
             if convert and not row["upload"]:
                 progress("Converting audio…")
                 path = convert(path)
@@ -638,11 +663,16 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
         )
     if pending and not chapters:
         raise Stop("No ready tracks yet. Retry sync later. Playlist unchanged.")
-    publish(db, client, cfg, chapters, mapping, size, duration)
+    if chapters or get(db, "card"):
+        publish(db, client, cfg, chapters, mapping, size, duration)
+    result = dict(tracks=len(chapters), held=held)
     if errors:
-        return dict(tracks=len(chapters), held=held, pending=pending, errors=errors)
-    if pending:
-        progress(f"{pending} pending · run sync again later")
-        return dict(tracks=len(chapters), held=held, pending=pending)
-    progress(f"Sync complete · {len(chapters)} tracks · {held} held")
-    return dict(tracks=len(chapters), held=held)
+        result.update(errors=errors, pending=pending)
+    elif pending:
+        result["pending"] = pending
+    if skipped:
+        result["silent"] = skipped
+    progress(
+        f"Sync complete · {len(chapters)} tracks · {held} held · {pending} pending · {errors} errors"
+    )
+    return result

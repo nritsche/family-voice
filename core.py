@@ -261,7 +261,7 @@ def ingest(db, folder, path, cfg, dry=False, guard=lambda: None):
 
 def ordered(db, priority):
     order = (
-        "heard,case when heard=0 then stamp end,stamp desc,id desc"
+        "heard,case when heard=0 then stamp end,case when heard=0 then id end,stamp desc,id desc"
         if priority
         else "stamp,id"
     )
