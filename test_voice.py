@@ -841,3 +841,61 @@ class Family(unittest.TestCase):
             self.remove_ids(1)
         self.assertEqual(self.posts, 1)
         self.assertEqual(len(self.rows()), 3)
+
+    def test_check_voice_copies(self):
+        import io
+
+        import shortcut
+
+        self.ingest()
+        self.remove_ids(1)
+        self.make(line("b.ogg"), **{"b.ogg": "B"})
+        self.ingest()
+        self.path = self.root / "voice-2.zip"
+        self.make(
+            line() + line("b.ogg") + line("c.opus"),
+            **{"a.opus": "synthetic", "b.ogg": "B", "c.opus": "C", "no.ogg": "?"},
+        )
+        with (
+            patch.dict(os.environ, VOICE_HOME=str(self.home)),
+            patch("sys.stdout", new_callable=io.StringIO) as log,
+        ):
+            shortcut.documents_mode(self.root, True)
+        self.assertIn(
+            "new 1 · already archived 1 · previously purged 1", log.getvalue()
+        )
+        self.assertIn("unmatched 1", log.getvalue())
+        self.assertNotIn("Grandpa", log.getvalue())
+        self.assertEqual(len(self.rows()), 1)
+        self.assertTrue(self.path.exists())
+
+    def test_url_inbox(self):
+        import shortcut
+
+        folder = self.root / "YotoInbox"
+        folder.mkdir()
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("voice.sync", return_value={"tracks": 1}) as sync,
+        ):
+            with self.assertRaises(yoto.Stop):
+                shortcut.documents_mode(self.root, False)
+            self.path = folder / "Example group.zip"
+            self.make(line("new.opus"), **{"new.opus": "new"})
+            extra = folder / "second.zip"
+            extra.write_bytes(b"bad")
+            with self.assertRaises(yoto.Stop):
+                shortcut.documents_mode(self.root, False)
+            extra.unlink()
+            shortcut.documents_mode(self.root, False)
+            sync.assert_called_once()
+            self.assertFalse(self.path.exists())
+            self.assertTrue((self.root / "voice.zip").exists())
+            self.make("unparsed")
+            with self.assertRaises(yoto.Stop):
+                shortcut.documents_mode(self.root, False)
+            self.assertTrue(self.path.exists())
