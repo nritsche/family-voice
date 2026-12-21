@@ -21,6 +21,10 @@ class Stop(Exception):
     pass
 
 
+class TranscodeError(Stop):
+    """The service explicitly reported an error. Retain the checkpoint."""
+
+
 class Pending(Stop):
     """Yoto has not supplied playable media yet."""
 
@@ -70,6 +74,121 @@ def send(url, method="GET", data=None, headers=None):
                 raise
         time.sleep(2**attempt)
     raise Stop("Network unavailable")
+
+
+def transcode_error(reply, transcode):
+    """Map known service signals to fixed labels. Never echo remote text."""
+    if transcode.get("transcodedSha256"):
+        return None
+    for source in (transcode, reply):
+        status = str(source.get("status") or source.get("state") or "").lower()
+        problem = source.get("error") or source.get("errors")
+        if not problem and status not in {
+            "failed",
+            "error",
+            "rejected",
+            "invalid",
+            "cancelled",
+            "canceled",
+        }:
+            continue
+        detail = " ".join(
+            str(v)
+            for v in (
+                problem,
+                source.get("code"),
+                source.get("message"),
+                source.get("errorCode"),
+                source.get("errorMessage"),
+            )
+        ).lower()
+        detail = detail.replace("_", " ").replace("-", " ")
+        category = "unclassified"
+        for label, terms in (
+            (
+                "duration",
+                (
+                    "too short",
+                    "too long",
+                    "duration",
+                    "minimum length",
+                    "minlength",
+                    "seconds",
+                ),
+            ),
+            (
+                "file size",
+                (
+                    "too small",
+                    "too large",
+                    "file size",
+                    "filesize",
+                    "bytes",
+                    "empty file",
+                ),
+            ),
+            (
+                "missing or expired",
+                ("expired", "not found", "notfound", "nosuchkey", "does not exist"),
+            ),
+            (
+                "permission",
+                ("forbidden", "denied", "unauthoriz", "unauthoris", "permission"),
+            ),
+            ("rate limit", ("throttl", "rate limit", "too many requests")),
+            ("timeout", ("timeout", "timed out")),
+            (
+                "audio format",
+                (
+                    "unsupported",
+                    "codec",
+                    "invalid data",
+                    "format",
+                    "decode",
+                    "audio stream",
+                    "mime",
+                ),
+            ),
+            ("normalization", ("loudnorm", "loudness", "normaliz")),
+            ("media processor", ("ffmpeg", "ffprobe", "mediaconvert")),
+            (
+                "still processing",
+                ("in progress", "not ready", "pending", "processing", "queued"),
+            ),
+        ):
+            if any(term in detail for term in terms):
+                category = label
+                break
+        fields = problem if isinstance(problem, dict) else {}
+        code = (
+            fields.get("statusCode")
+            or fields.get("code")
+            or source.get("statusCode")
+            or source.get("code")
+        )
+        suffix = (
+            f" · code {code}"
+            if str(code)
+            in {
+                "400",
+                "401",
+                "403",
+                "404",
+                "408",
+                "409",
+                "413",
+                "415",
+                "422",
+                "429",
+                "500",
+                "502",
+                "503",
+                "504",
+            }
+            else ""
+        )
+        return f"service error · {category}{suffix}"
+    return None
 
 
 def transcode_summary(reply, transcode):
@@ -226,6 +345,7 @@ class Client:
         endpoint = (
             "/media/upload/" + parse.quote(upload, safe="") + "/transcoded?loudnorm="
         )
+        failures = []
         for poll in range(attempts + int(bool(normalize))):
             fallback = poll == attempts
             if fallback:
@@ -236,14 +356,18 @@ class Client:
             try:
                 reply = self.call(endpoint + mode)
                 t = reply.get("transcode") or {}
-                reason = transcode_summary(reply, t)
+                issue = transcode_error(reply, t)
+                reason = issue or transcode_summary(reply, t)
             except error.HTTPError as e:
                 if e.code != 404:
                     raise
+                issue = None
                 t = {}
                 reason = "HTTP 404 · upload result not found"
             if poll >= attempts - 1:
                 progress(f"Yoto loudnorm={mode} · {reason}")
+                if issue:
+                    failures.append(issue)
             if t.get("transcodedSha256"):
                 m = t["transcodedInfo"]
                 media = {
@@ -259,6 +383,13 @@ class Client:
                 return media
             if poll + 1 < attempts:
                 time.sleep(2)
+        if failures:
+            db.execute("update notes set stage='error' where id=?", (row["id"],))
+            raise TranscodeError(
+                f"Recording ID {row['id']} · {failures[-1]} · existing upload retained"
+            )
+        if row["stage"] == "error":
+            db.execute("update notes set stage='transcoding' where id=?", (row["id"],))
         raise Pending("Transcoding pending. Retry sync or inspect status")
 
 
@@ -319,7 +450,7 @@ def publish(db, client, cfg, chapters, mapping, size, duration):
 def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
     chapters: list = []
     mapping = {}
-    size = duration = held = pending = 0
+    size = duration = held = pending = errors = 0
     published = {entry[0] for entry in get(db, "published", {}).values()}
     total = db.execute("select count(*) from notes where excluded=0").fetchone()[0]
     progress(f"Preparing {total} recordings for Yoto…")
@@ -344,6 +475,12 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
                 continue
             try:
                 media = client.upload(db, row, path, cfg["loudnorm"])
+            except TranscodeError as exc:
+                if row["sha"] in published:
+                    raise
+                errors += 1
+                progress(str(exc))
+                continue
             except Pending:
                 if row["sha"] in published:
                     raise Stop(
@@ -396,9 +533,15 @@ def sync(db, folder, client, cfg, guard=lambda: None, convert=None):
             )
         )
         mapping[chapter] = [row["sha"], title]
+    if errors and not chapters:
+        raise Stop(
+            "No ready tracks. Yoto reported a transcode error. Playlist unchanged."
+        )
     if pending and not chapters:
         raise Stop("No ready tracks yet. Retry sync later. Playlist unchanged.")
     publish(db, client, cfg, chapters, mapping, size, duration)
+    if errors:
+        return dict(tracks=len(chapters), held=held, pending=pending, errors=errors)
     if pending:
         progress(f"{pending} pending · run sync again later")
         return dict(tracks=len(chapters), held=held, pending=pending)

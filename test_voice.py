@@ -630,3 +630,60 @@ class Family(unittest.TestCase):
         self.assertEqual(
             yoto.transcode_summary({}, {"state": "private"}), "no audio hash"
         )
+
+    def test_explicit_error_retains_upload_and_playlist(self):
+        import io
+
+        self.ingest()
+        self.run_sync()
+        self.make(line("b.ogg", 18), **{"b.ogg": "B"})
+        self.ingest()
+        self.db.execute(
+            "update notes set upload='waiting',stage='transcoding' where id=2"
+        )
+        original = self.api
+
+        def failed(path, body=None):
+            if "/waiting/" in path:
+                return dict(
+                    transcode=dict(
+                        error=dict(
+                            message="private too short https://secret.invalid", code=422
+                        )
+                    )
+                )
+            return original(path, body)
+
+        with (
+            patch.object(self, "api", side_effect=failed),
+            patch("sys.stderr", new_callable=io.StringIO) as log,
+        ):
+            self.assertEqual(
+                self.run_sync(), dict(tracks=1, held=0, pending=0, errors=1)
+            )
+        self.assertIn("duration · code 422", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
+        self.assertNotIn("secret", log.getvalue())
+        self.assertEqual(
+            tuple(
+                self.db.execute("select stage,upload from notes where id=2").fetchone()
+            ),
+            ("error", "waiting"),
+        )
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.run_sync()["tracks"], 2)
+        self.assertEqual(self.puts, 1)
+
+    def test_error_shapes(self):
+        self.assertIsNone(yoto.transcode_error({}, {"status": "processing"}))
+        self.assertEqual(
+            yoto.transcode_error({"error": True}, {}), "service error · unclassified"
+        )
+        self.assertEqual(
+            yoto.transcode_error({"errors": ["UNSUPPORTED_CODEC"]}, {}),
+            "service error · audio format",
+        )
+        self.assertEqual(
+            yoto.transcode_error({}, {"status": "failed", "message": "NoSuchKey"}),
+            "service error · missing or expired",
+        )
