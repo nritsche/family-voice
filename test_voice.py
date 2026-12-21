@@ -681,9 +681,38 @@ class Family(unittest.TestCase):
         )
         self.assertEqual(
             yoto.transcode_error({"errors": ["UNSUPPORTED_CODEC"]}, {}),
-            "service error · audio format",
+            "service error · audio format · filtered terms: unsupported codec",
         )
         self.assertEqual(
             yoto.transcode_error({}, {"status": "failed", "message": "NoSuchKey"}),
             "service error · missing or expired",
         )
+
+    def test_error_evidence(self):
+        for message, label, fragment in [
+            ("Task timed out after 30 seconds", "timeout", "after 30 seconds"),
+            ("Request timeout after 30s", "timeout", "after 30 s"),
+            (
+                "Could not determine duration",
+                "duration unreadable",
+                "not determine duration",
+            ),
+            (
+                "Minimum duration is 15 seconds",
+                "duration",
+                "minimum duration is 15 seconds",
+            ),
+            ("retry in 5 seconds", "unclassified", "retry in 5 seconds"),
+            (
+                "ffprobe failed to read audio duration",
+                "media processor",
+                "audio duration",
+            ),
+        ]:
+            result = yoto.transcode_error({"error": message}, {})
+            self.assertIn("service error · " + label + " ·", result)
+            self.assertIn(fragment, result)
+
+    def test_error_evidence_privacy(self):
+        text = "https://invalid.example/path?secret=1234 Bearer private_token /folder/recording.mp3 987654321 chat@example.com"
+        self.assertEqual(yoto.error_evidence(text.lower()), "")

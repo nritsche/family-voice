@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
@@ -76,6 +77,51 @@ def send(url, method="GET", data=None, headers=None):
     raise Stop("Network unavailable")
 
 
+# Expose only diagnostic vocabulary and bounded measurements. Never echo a
+# response, signed URL, file path, token, or arbitrary server-provided value.
+_TERMS = frozenset(
+    """
+audio stream file duration length too short long shorter longer than at least
+minimum maximum min max required must be less greater more exceed exceeds
+below above allowed limit input output has is was of or and not valid invalid
+could cannot unable determine detect read find calculate parse get failed
+missing unknown undefined null zero negative empty no data error unsupported
+format codec mp3 opus ogg wav sample rate channels bitrate mono stereo
+timeout timed out after within waiting retry try again later processing
+queued pending progress in ready expired denied unauthorized forbidden
+download upload uploaded object found access request signed signature
+decode decoding encode encoding conversion convert transcode transcoding
+ffprobe ffmpeg loudness loudnorm normalization silence silent size small large
+seconds second secs sec s ms milliseconds minutes mins bytes kb mb hz expected actual
+received got detected media corrupt truncated end exit status code server
+service internal unavailable exception failure bad metadata probe range
+between equal to a an for the this by on with from start time elapsed
+""".split()
+)
+
+
+def error_evidence(detail: str) -> str:
+    """A filtered excerpt, not a quotation or an inferred minimum."""
+    text = re.sub(r"\S*(?:/|@|[?&=])\S*", " … ", detail[:8192])
+    text = re.sub(r"\b(?:bearer|token|secret|password)\b[\s:]+\S+", " … ", text)
+    text = re.sub(r"(?<=\d)(?=(?:ms|s|sec|secs|seconds|kb|mb|hz)\b)", " ", text)
+    words = []
+    for token in re.finditer(r"[a-z0-9]+(?:\.[0-9]+)?|[<>]=?|…", text):
+        word = token.group()
+        if word in _TERMS or word in {"<", ">", "<=", ">="}:
+            words.append(word)
+        elif re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,3})?", word) and re.match(
+            r"\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|bytes?|kb|mb|hz)\b",
+            text[token.end() :],
+        ):
+            words.append(word)
+        elif words and words[-1] != "…":
+            words.append("…")
+        if len(words) >= 60:
+            break
+    return " ".join(words).rstrip(" …")
+
+
 def transcode_error(reply, transcode):
     """Map known service signals to fixed labels. Never echo remote text."""
     if transcode.get("transcodedSha256"):
@@ -101,19 +147,32 @@ def transcode_error(reply, transcode):
                 source.get("errorCode"),
                 source.get("errorMessage"),
             )
+            if v is not None
         ).lower()
         detail = detail.replace("_", " ").replace("-", " ")
         category = "unclassified"
         for label, terms in (
+            ("timeout", ("timeout", "timed out", "time out")),
+            (
+                "duration unreadable",
+                (
+                    "determine duration",
+                    "read duration",
+                    "detect duration",
+                    "get duration",
+                    "duration unknown",
+                    "duration unavailable",
+                ),
+            ),
             (
                 "duration",
                 (
                     "too short",
                     "too long",
-                    "duration",
                     "minimum length",
                     "minlength",
-                    "seconds",
+                    "minimum duration",
+                    "maximum duration",
                 ),
             ),
             (
@@ -136,7 +195,6 @@ def transcode_error(reply, transcode):
                 ("forbidden", "denied", "unauthoriz", "unauthoris", "permission"),
             ),
             ("rate limit", ("throttl", "rate limit", "too many requests")),
-            ("timeout", ("timeout", "timed out")),
             (
                 "audio format",
                 (
@@ -151,6 +209,7 @@ def transcode_error(reply, transcode):
             ),
             ("normalization", ("loudnorm", "loudness", "normaliz")),
             ("media processor", ("ffmpeg", "ffprobe", "mediaconvert")),
+            ("duration mentioned", ("duration",)),
             (
                 "still processing",
                 ("in progress", "not ready", "pending", "processing", "queued"),
@@ -187,7 +246,9 @@ def transcode_error(reply, transcode):
             }
             else ""
         )
-        return f"service error · {category}{suffix}"
+        summary = f"service error · {category}{suffix}"
+        evidence = error_evidence(detail)
+        return summary + (f" · filtered terms: {evidence}" if evidence else "")
     return None
 
 
