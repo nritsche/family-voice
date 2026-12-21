@@ -716,3 +716,50 @@ class Family(unittest.TestCase):
     def test_error_evidence_privacy(self):
         text = "https://invalid.example/path?secret=1234 Bearer private_token /folder/recording.mp3 987654321 chat@example.com"
         self.assertEqual(yoto.error_evidence(text.lower()), "")
+
+    def test_converted_no_normalization_resume(self):
+        self.ingest()
+        self.db.execute("update notes set upload='old',stage='error'")
+        row = self.rows()[0]
+        output = self.folder / (row["sha"] + ".fallback.mp3")
+        output.write_bytes(b"synthetic mp3")
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("sys.argv", ["voice.py", "converted", "1", "--no-loudnorm"]),
+            patch(
+                "yoto.Client.call",
+                side_effect=[self.api("uploadUrl"), URLError("lost")],
+            ) as call,
+            patch("yoto.send") as send,
+        ):
+            with self.assertRaises(URLError):
+                voice.main()
+            self.assertTrue(call.call_args.args[0].endswith("loudnorm=false"))
+            send.assert_called_once()
+        original = self.api
+
+        def resume(path, body=None):
+            if "transcoded" in path:
+                self.assertEqual(path, "/media/upload/u/transcoded?loudnorm=false")
+                return original(path.replace("false", "true"))
+            return original(path, body)
+
+        with patch.object(self, "api", side_effect=resume):
+            self.assertEqual(self.run_sync()["tracks"], 1)
+        self.assertEqual(self.puts, 0)
+        self.assertTrue(self.cfg["loudnorm"])
+
+    def test_ffmpeg_metadata_is_not_format_failure(self):
+        msg = (
+            "Non-zero exit code from ffmpeg data duration codec mp3 format mp3 "
+            + ("stream input " * 45)
+            + "Error initializing filter loudnorm"
+        )
+        label = yoto.transcode_error({"error": msg}, {})
+        self.assertIn("loudnorm filter error", label)
+        self.assertIn("non zero exit code", label)
+        self.assertIn("initializing filter loudnorm", label)
