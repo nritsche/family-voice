@@ -37,6 +37,7 @@ class Family(unittest.TestCase):
             reserve_mb=0,
             order="dmy",
             priority=False,
+            silence_check=False,
             loudnorm=True,
             archive="audio",
             client="test",
@@ -899,3 +900,197 @@ class Family(unittest.TestCase):
             with self.assertRaises(yoto.Stop):
                 shortcut.documents_mode(self.root, False)
             self.assertTrue(self.path.exists())
+
+    def cli(self, *args):
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("sys.argv", ["voice.py", *args]),
+        ):
+            voice.main()
+
+    def test_silence_screen(self):
+        import shutil
+        import subprocess
+
+        import audio_check
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("optional ffmpeg")
+        for idx, (src, expected) in enumerate(
+            [
+                ("anullsrc=r=48000:cl=mono:d=3.17", True),
+                ("sine=frequency=300:duration=0.1", False),
+                ("sine=frequency=440:duration=0.2,adelay=3500,apad=whole_dur=6", False),
+                ("sine=frequency=330:duration=2,volume=-42dB", False),
+            ]
+        ):
+            file = self.root / f"{idx}.opus"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    src,
+                    "-c:a",
+                    "libopus",
+                    str(file),
+                ],
+                check=True,
+            )
+            self.assertIs(audio_check.silent(file), expected)
+        self.make(
+            line() + line("b.opus"),
+            **{
+                "a.opus": (self.root / "0.opus").read_bytes(),
+                "b.opus": (self.root / "1.opus").read_bytes(),
+            },
+        )
+        self.ingest()
+        self.cfg["silence_check"] = True
+        self.assertEqual(self.run_sync(), dict(tracks=1, held=0, silent=1))
+        self.assertEqual(self.rows()[0]["stage"], "silent")
+        self.assertEqual(self.puts, 1)
+        self.assertTrue(core.audio(self.folder, self.rows()[0]).exists())
+        self.run_sync()
+        self.assertEqual(self.puts, 1)
+        self.cli("force-audio", "1")
+        self.assertEqual(self.run_sync()["tracks"], 2)
+        self.assertEqual(self.puts, 2)
+
+    def test_iphone_detector_and_limits(self):
+        import shlex
+
+        import audio_check
+
+        def execute(cmd):
+            args = shlex.split(cmd)
+            report = Path(args[args.index("-af") + 1].split("file=")[-1])
+            report.write_text(
+                "frame:22 pts:33 pts_time:3.17\nlavfi.astats.Overall.Peak_level=-inf\n"
+            )
+            return 0
+
+        with (
+            patch.dict(os.environ, SHORTCUTS=str(self.root)),
+            patch("os.system", side_effect=execute) as system,
+        ):
+            self.assertTrue(audio_check.silent(self.root / "sample.opus"))
+            self.assertIsNone(audio_check.silent(self.root / "name;unsafe.opus"))
+            self.assertEqual(system.call_count, 1)
+        with patch("audio_check._measure", return_value=False):
+            self.assertIsNone(audio_check.silent(self.path))
+
+    def test_silent_only_does_not_create(self):
+        self.ingest()
+        self.cfg["silence_check"] = True
+        with patch("yoto.silent", return_value=True) as detect:
+            self.assertEqual(self.run_sync(), dict(silent=1, held=0, tracks=0))
+            self.run_sync()
+            detect.assert_called_once()
+        self.assertEqual((self.puts, self.posts), (0, 0))
+
+    def test_pi_skips_detection(self):
+        self.ingest()
+        self.cfg.update(pi=True, silence_check=True)
+        with patch("yoto.silent") as detect:
+            self.run_sync()
+            detect.assert_not_called()
+
+    def test_order_and_manual_publish(self):
+        self.make(
+            line() + line("b.ogg", 18) + line("c.ogg", 19),
+            **{"a.opus": "A", "b.ogg": "B", "c.ogg": "C"},
+        )
+        self.ingest()
+        self.run_sync()
+        self.cli("preferences", "--order", "unheard", "--notifications", "on")
+        self.cfg = json.loads((self.home / "config.json").read_text())
+        self.assertTrue(self.cfg["notifications"])
+        self.assertTrue(self.cfg["priority"])
+        self.db.execute("update notes set position=7 where id=3")
+        with patch("yoto.Client.call", side_effect=self.api):
+            self.cli("heard", "2", "--sync")
+            self.assertEqual([r["id"] for r in self.rows()], [3, 1, 2])
+            self.assertTrue(core.get(self.db, "published")["01"][1].endswith("#3"))
+            self.cli("heard", "3")
+            self.cli("heard", "1", "--sync")
+            self.assertEqual([r["id"] for r in self.rows()], [1, 3, 2])
+            self.cli("unheard", "3", "--sync")
+            self.assertEqual(self.rows()[0]["position"], 7)
+            self.assertEqual(self.rows()[0]["id"], 3)
+            self.cli("queue")
+        self.cli("preferences", "--order", "chronological")
+        self.assertFalse(
+            json.loads((self.home / "config.json").read_text())["priority"]
+        )
+
+    def test_summary_notification(self):
+        import shlex
+        from urllib.parse import parse_qs, urlsplit
+
+        import shortcut
+
+        text = shortcut.summary(dict(new=2, tracks=3, silent=1, sender="private"))
+        self.assertIn("1 silent kept locally", text)
+        self.assertNotIn("private", text)
+        self.assertIn(
+            "needs attention", shortcut.summary(dict(new=0, tracks=3, errors=1))
+        )
+        with (
+            patch.dict(os.environ, SHORTCUTS=str(self.root)),
+            patch("os.system", return_value=0) as call,
+        ):
+            self.assertTrue(shortcut.notify(text))
+            cmd, url = shlex.split(call.call_args.args[0])
+            self.assertEqual(cmd, "open")
+            self.assertEqual(
+                parse_qs(urlsplit(url).query),
+                dict(name=["YotoResult"], input=["text"], text=[text]),
+            )
+
+    def test_inbox_notifications(self):
+        import shortcut
+
+        self.cfg["notifications"] = True
+        yoto.save(self.home / "config.json", self.cfg)
+        with (
+            patch.dict(
+                os.environ,
+                VOICE_HOME=str(self.home),
+                VOICE_PRIVATE=str(self.root / "private"),
+            ),
+            patch("shortcut.notify") as notify,
+            patch("voice.sync", return_value=dict(tracks=3)),
+        ):
+            self.assertFalse(shortcut.inbox_run(self.root))
+            self.assertIn("failed", notify.call_args.args[0])
+            folder = self.root / "YotoInbox"
+            folder.mkdir()
+            self.path.rename(folder / "input.zip")
+            self.assertTrue(shortcut.inbox_run(self.root))
+            self.assertEqual(notify.call_args.args[0], "Yoto synced · 1 new · 3 tracks")
+            self.assertFalse(list(folder.iterdir()))
+
+    def test_self_check(self):
+        import shutil
+
+        import audio_check
+
+        if not shutil.which("ffmpeg"):
+            self.skipTest("optional ffmpeg")
+        self.assertTrue(audio_check.self_test())
+
+    def test_equal_timestamp_priority(self):
+        self.make(line() + line("b.ogg"), **{"a.opus": "A", "b.ogg": "B"})
+        self.ingest()
+        self.cfg["priority"] = True
+        self.assertEqual([r["id"] for r in self.rows()], [1, 2])
+        self.db.execute("update notes set heard=1")
+        self.assertEqual([r["id"] for r in self.rows()], [2, 1])

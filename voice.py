@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 
 from adapters import ffmpeg, ios, linux, listen
-from core import audio, clean, connect, get, ingest, observe, put
+from core import audio, clean, connect, get, ingest, observe, ordered, put
 from portable import backup, restore
 from yoto import Client, Stop, save, sync
 
@@ -43,7 +43,7 @@ def setup(home, config):
             order=order,
             people=people,
             everyone=not people,
-            priority=False,
+            priority=True,
             archive="audio",
             archive_mb=2000,
             reserve_mb=300,
@@ -113,7 +113,12 @@ def purge(db, folder, client, cfg, guard, args):
                 "Keep one published message or delete the dedicated playlist in Yoto and use --playlist-deleted."
             )
         # Do not publish locally staged material during a deletion.
-        active = {r[0] for r in db.execute("select sha from notes where excluded=0")}
+        active = {
+            r[0]
+            for r in db.execute(
+                "select sha from notes where excluded=0 and stage!='silent'"
+            )
+        }
         if active - targets != published - targets:
             raise Stop("Other playlist changes are queued. Review list and sync first.")
         # Exclusion is durable so a failed update can be resumed safely.
@@ -133,18 +138,25 @@ def purge(db, folder, client, cfg, guard, args):
             path = audio(folder, row)
             db.execute("insert into removed values(?)", (row["sha"],))
             db.execute("delete from settings where k=?", (f"normalize:{row['id']}",))
+            db.execute("delete from settings where k=?", ("force:" + row["sha"],))
             db.execute("delete from notes where id=?", (row["id"],))
             (folder / (row["sha"] + ".fallback.mp3")).unlink(missing_ok=True)
             path.unlink(missing_ok=True)
     print(f"Removed {len(ids)} recordings. Matching audio will be ignored on import.")
 
 
-def main():
+def main(brief=False):
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
     for cmd in "setup doctor finish sync recover-deleted list status ios preflight observe retry-create".split():
         sub.add_parser(cmd)
+    sub.add_parser("queue")
+    sub.add_parser("force-audio").add_argument("id", type=int)
+    prefs = sub.add_parser("preferences")
+    prefs.add_argument("--order", choices=("unheard", "chronological"))
+    prefs.add_argument("--notifications", choices=("on", "off"))
+    prefs.add_argument("--silence", choices=("on", "off"))
     removal = sub.add_parser("purge")
     removal.add_argument("ids", nargs="+", type=int)
     removal.add_argument("--confirm", action="store_true")
@@ -168,6 +180,8 @@ def main():
     ):
         action = sub.add_parser(cmd)
         action.add_argument("id", type=int)
+        if cmd in ("heard", "unheard"):
+            action.add_argument("--sync", action="store_true")
         if cmd == "converted":
             action.add_argument(
                 "--no-loudnorm",
@@ -237,6 +251,24 @@ def main():
         if cmd == "setup":
             return setup(home, config)
         cfg = json.loads(config.read_text())
+        if cmd == "preferences":
+            if args.order:
+                cfg["priority"] = args.order == "unheard"
+            if args.notifications:
+                cfg["notifications"] = args.notifications == "on"
+            if args.silence:
+                cfg["silence_check"] = args.silence == "on"
+            if args.order or args.notifications or args.silence:
+                save(config, cfg)
+            print(
+                "Order",
+                "unheard first" if cfg["priority"] else "chronological",
+                "· iOS notifications",
+                "on" if cfg.get("notifications") else "off",
+                "· silence check",
+                "on" if cfg.get("silence_check", True) and not cfg["pi"] else "off",
+            )
+            return
         client = Client(private, cfg["client"])
         if cmd == "auth":
             print(client.begin(args.monitor))
@@ -264,7 +296,45 @@ def main():
             return ffmpeg(path, folder, cfg)
 
         with contextlib.closing(connect(home)) as db:
-            if cmd == "purge":
+
+            def publish_changes():
+                try:
+                    return sync(
+                        db,
+                        folder,
+                        client,
+                        cfg,
+                        guard,
+                        convert if cfg.get("convert") else None,
+                    )
+                finally:
+                    (folder / ".converted.mp3").unlink(missing_ok=True)
+
+            if cmd == "force-audio":
+                row = db.execute(
+                    "select * from notes where id=?", (args.id,)
+                ).fetchone()
+                if not row or row["stage"] != "silent":
+                    raise Stop("Choose an ID marked silent")
+                with db:
+                    db.execute("begin immediate")
+                    put(db, "force:" + row["sha"], True)
+                    db.execute(
+                        "update notes set stage='queued',excluded=0,upload=null where id=?",
+                        (args.id,),
+                    )
+                print("Silence check bypassed for this ID. Run sync.")
+            elif cmd == "queue":
+                for row in ordered(db, cfg["priority"]):
+                    if row["stage"] != "silent":
+                        print(
+                            row["id"],
+                            row["stamp"],
+                            cfg["people"].get(row["sender"]) or row["sender"],
+                            "heard" if row["heard"] else "unheard",
+                            row["stage"],
+                        )
+            elif cmd == "purge":
                 purge(db, folder, client, cfg, guard, args)
             elif cmd == "status":
                 print(
@@ -353,28 +423,24 @@ def main():
                 put(db, "creating", False)
             elif cmd == "ios":
                 counts = ios(db, folder, client, cfg)
+                if brief:
+                    return counts
                 print("Done. " + " · ".join(f"{n} {k}" for k, n in counts.items()))
             elif cmd in ("import", "sync", "recover-deleted"):
                 guard()
                 if cmd == "recover-deleted":
                     forget_deleted_playlist(db, client)
+                counts = {}
                 if cmd == "import":
-                    print(ingest(db, folder, args.file, cfg, args.dry_run, guard))
+                    counts = ingest(db, folder, args.file, cfg, args.dry_run, guard)
+                    if not brief:
+                        print(counts)
                     if args.dry_run or args.local:
                         return
-                try:
-                    print(
-                        sync(
-                            db,
-                            folder,
-                            client,
-                            cfg,
-                            guard,
-                            convert if cfg.get("convert") else None,
-                        )
-                    )
-                finally:
-                    (folder / ".converted.mp3").unlink(missing_ok=True)
+                result = publish_changes()
+                if brief:
+                    return {**counts, **result}
+                print(result)
             else:
                 change = {
                     "heard": "heard=1",
@@ -387,7 +453,11 @@ def main():
                     "update notes set " + change + " where id=?", (args.id,)
                 ).rowcount:
                     raise Stop("Unknown ID")
-                print("Saved. Run sync to publish.")
+                if getattr(args, "sync", False):
+                    guard()
+                    print(publish_changes())
+                else:
+                    print("Saved. Run sync to publish.")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,17 @@ Use Python 3.10 or newer. Confirm SQLite and TLS load. Enter any Yoto playlist t
 4. Copy the full authorization URL printed by auth into Safari. Sign in and consent. The browser should end at a failed loopback page since no local server is listening. Tap the address bar and copy the entire attempted URL including code and state. Return to a-Shell. If it restarted, change directory again. Run `python3 voice.py finish` and paste at the hidden prompt. Do not paste into a shell command, screenshot or share the URL. Clear the clipboard. If Safari hides the URL try another iOS browser or restart auth. The verifier survives suspension, expires locally after 15 minutes and is replaced on a new auth. Expired or revoked refresh credentials require repeating auth and finish.
 5. For initial validation export a small synthetic group with media and save a copy as **test.zip** in a-Shell via Files. Run `python3 voice.py import ~/Documents/test.zip --dry-run` and check new and missing counts. Delete that copy in Files when finished.
 
-## Build the Share Sheet Shortcut
+## Recommended Share Sheet Shortcut
+
+Use the built-in Save File and URL actions. Keep the existing code folder at ~/Documents/family-voice. In Files, create an empty **YotoInbox** folder directly in **On My iPhone → a-Shell**. Only put disposable WhatsApp export copies there.
+
+1. In Shortcuts, create Send to Yoto. Enable Show in Share Sheet for files. Receive one ZIP from the Share Sheet. Remove Set Name. Set **Save File** input directly to the **Shortcut Input** variable. Turn **Ask Where To Save** off. Tap the blue destination folder and select **On My iPhone → a-Shell → YotoInbox**. Leave Subpath empty. Disable overwrite so a failed import stays available.
+2. Add **URL** with exactly `ashell:python3%20~/Documents/family-voice/shortcut.py%20--inbox`. Keep the URL fixed. Add **Open URLs** using that URL.
+3. Export with media. Keep a-Shell in the foreground. Expect a summary in the terminal. The script processes exactly one ZIP, with any filename, and removes that staging copy after success. An error, unmatched audio, missing media or multiple ZIPs may leave the ZIP for inspection. Move any retained copies out of the inbox before sharing again. To resume, leave only the intended export and run `python3 ~/Documents/family-voice/shortcut.py --inbox`.
+
+Run `python3 ~/Documents/family-voice/shortcut.py --check` for local read-only diagnostics. It checks voice.zip and numbered variants in a-Shell Documents and ZIPs in YotoInbox. Compare the latest eligible attachment time with the new voice message. Unmatched counts include unrelated audio files. A previously purged recording matched the same audio bytes by SHA-256. Removing a WhatsApp message does not create that fingerprint. No audio or messages are sent during the check. Times are local to the export. Keep the terminal output private.
+
+## Alternative using a-Shell actions
 
 Use Apple's Shortcuts editor. This is a manual recipe. No unsigned shortcut file needs installing.
 
@@ -58,12 +68,20 @@ If you want **no tracks left** and a playlist exists, delete only the dedicated 
 
 The app cannot erase other copies. Remove test.zip and other old exports, abandoned $SHORTCUTS/voice.zip, old backups, WhatsApp test messages and media as appropriate. Check Recently Deleted in Files. A backup from before cleanup may reintroduce deleted recordings. Check playback online after a refresh. Playlist removal does not guarantee deletion from Yoto storage, offline players, other participants' phones or OS backups.
 
-## If a-Shell actions are unavailable
 
-Use the built-in Save File and URL actions. Keep the existing code folder at ~/Documents/family-voice. In Files, create an empty **YotoInbox** folder directly in **On My iPhone → a-Shell**. Only put disposable WhatsApp export copies there.
+## Notifications and listening order
 
-1. Receive one ZIP from the Share Sheet. Remove Set Name. Set **Save File** input directly to the **Shortcut Input** variable. Turn **Ask Where To Save** off. Tap the blue destination folder and select **On My iPhone → a-Shell → YotoInbox**. Leave Subpath empty. Disable overwrite so a failed import stays available.
-2. Add **URL** with exactly `ashell:python3%20~/Documents/family-voice/shortcut.py%20--inbox`. Keep the URL fixed. Add **Open URLs** using that URL.
-3. Export with media. Keep a-Shell in the foreground. Expect a summary in the terminal. The script processes exactly one ZIP, with any filename, and removes that staging copy after success. An error, unmatched audio, missing media or multiple ZIPs may leave the ZIP for inspection. Move any retained copies out of the inbox before sharing again. To resume, leave only the intended export and run `python3 ~/Documents/family-voice/shortcut.py --inbox`.
+Keep the existing Send to Yoto Shortcut with the **--inbox** URL. The final message contains counts only. You can also display it as an iOS banner.
 
-Run `python3 ~/Documents/family-voice/shortcut.py --check` for local read-only diagnostics. It checks voice.zip and numbered variants in a-Shell Documents and ZIPs in YotoInbox. Compare the latest eligible attachment time with the new voice message. Unmatched counts include unrelated audio files. A previously purged recording matched the same audio bytes by SHA-256. Removing a WhatsApp message does not create that fingerprint. No audio or messages are sent during the check. Times are local to the export. Keep the terminal output private.
+1. Make a separate Apple Shortcut named exactly **YotoResult**. Add **Show Notification**. Long-press the notification text and choose **Shortcut Input** as the variable. If needed, enable receiving text in Details to expose the input. Turn off Play Sound if desired. This Shortcut must not open a-Shell or call itself.
+2. Run the following in a-Shell, one line at a time. The test uses synthetic sound locally and opens the new Shortcut. Allow switching apps and notifications if prompted.
+
+```sh
+cd ~/Documents/family-voice
+python3 voice.py preferences --order unheard --notifications on --silence on
+python3 shortcut.py --test
+```
+
+Look for **Yoto test · Silence check passed** in a-Shell and as a banner. If unavailable, check Shortcuts notification permission and the exact Shortcut name. If the detector is unavailable, normal uploads continue. Turn off the banner with `python3 voice.py preferences --notifications off`. This opens Apple's Shortcuts app using its run-shortcut URL. Switching to Shortcuts occurs after processing. There is no background service. Detailed errors remain in a-Shell.
+
+Use `python3 voice.py queue` to see recording IDs in priority order. After listening, use `python3 voice.py heard 3 --sync` with the correct ID. Undo using `python3 voice.py unheard 3 --sync`. Omit --sync to batch changes until your next import. When every recording is marked heard the newest comes first. A reordering can change chapter numbers. The player controls actual resume and offline cache. Silence screening and recovery are described in [README](README.md#silence-checks).

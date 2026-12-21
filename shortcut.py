@@ -1,6 +1,7 @@
 """Run from a-Shell Execute Command, in its default Shortcuts directory."""
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -18,24 +19,18 @@ def run():
     result = Path(os.environ["SHORTCUTS"]) / "voice-result.txt"
     result.write_text("Incomplete. Run the Shortcut again with the same export.")
     sys.argv = ["voice.py", "ios"]
-    from contextlib import redirect_stdout
-    from io import StringIO
-
-    out = StringIO()
     try:
-        with redirect_stdout(out):
-            voice.main()
-        summary = out.getvalue().strip()
+        summary_text = summary(voice.main(brief=True))
     except voice.Stop as e:
-        summary = str(e)
+        summary_text = str(e)
     except Exception as e:
-        summary = (
+        summary_text = (
             "Import failed ("
             + type(e).__name__
             + "). Check setup and retry the same file."
         )
-    result.write_text(summary)
-    print(summary)
+    result.write_text(summary_text)
+    print(summary_text)
 
 
 def inspect_export(path, cfg, db=None):
@@ -89,6 +84,70 @@ def inspect_export(path, cfg, db=None):
                 f"Distinct recordings · new {new} · already archived {known} · previously purged {removed}"
             )
     return len(allowed), len(files - linked) + len(missing)
+
+
+def summary(counts, retained=False):
+    """Do not put names, dates, filenames or raw exceptions on a lock screen."""
+    warnings = (
+        any(counts.get(k) for k in ("pending", "errors", "held", "missing")) or retained
+    )
+    parts = ["Yoto needs attention" if warnings else "Yoto synced"]
+    parts.append(f"{counts['new']} new" if counts["new"] else "No new messages")
+    n = counts.get("tracks")
+    if n is not None:
+        parts.append(f"{n} track" + ("" if n == 1 else "s"))
+    for key, label in (
+        ("silent", "silent kept locally"),
+        ("pending", "pending"),
+        ("errors", "failed"),
+        ("held", "held"),
+        ("missing", "missing"),
+    ):
+        if counts.get(key):
+            parts.append(f"{counts[key]} {label}")
+    if retained:
+        parts.append("Check inbox ZIP")
+    return " · ".join(parts)
+
+
+def notify(message):
+    """Ask Apple's Shortcuts app to display a banner via the user's YotoResult shortcut."""
+    import shlex
+    from urllib.parse import quote
+
+    if not (os.environ.get("SHORTCUTS") or sys.platform == "ios"):
+        return False
+    url = "shortcuts://run-shortcut?name=YotoResult&input=text&text=" + quote(
+        message, safe=""
+    )
+    try:
+        return os.system("open " + shlex.quote(url)) == 0
+    except (OSError, NotImplementedError):
+        return False
+
+
+def inbox_run(documents):
+    home = Path(
+        os.environ.get("VOICE_HOME", str(documents / "FamilyVoice"))
+    ).expanduser()
+    enabled = False
+    try:
+        enabled = (
+            json.loads((home / "config.json").read_text()).get("notifications") is True
+        )
+        message = documents_mode(documents, False)
+        ok = True
+    except Exception as exc:
+        ok = False
+        message = "Yoto import failed · Check a-Shell"
+        print(
+            str(exc) if isinstance(exc, voice.Stop) else type(exc).__name__,
+            file=sys.stderr,
+        )
+    print(message, flush=True)
+    if enabled and not notify(message):
+        print("Notification unavailable. Check YotoResult in Shortcuts.")
+    return ok
 
 
 def documents_mode(documents, check):
@@ -149,7 +208,8 @@ def documents_mode(documents, check):
         return st.st_ino, st.st_mtime_ns, st.st_size
 
     before = identity()
-    allowed, unresolved = inspect_export(path, cfg)
+    with contextlib.redirect_stdout(io.StringIO()):
+        allowed, unresolved = inspect_export(path, cfg)
     if not allowed:
         raise voice.Stop("No eligible audio. Kept ZIP for inspection.")
     if identity() != before:
@@ -157,20 +217,31 @@ def documents_mode(documents, check):
     old_args = sys.argv
     try:
         sys.argv = ["voice.py", "import", str(path)]
-        voice.main()
+        counts = voice.main(brief=True)
     finally:
         sys.argv = old_args
     if unresolved or identity() != before:
-        print("ZIP retained. Review unmatched media or changes before the next export.")
-    else:
-        path.unlink()
-        print("Done. Removed staged ZIP.")
+        return summary(counts, True)
+    path.unlink()
+    return summary(counts)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         run()
-    elif sys.argv[1:] in (["--check"], ["--inbox"]):
+    elif sys.argv[1:] == ["--test"]:
+        from audio_check import self_test
+
+        ok = self_test()
+        message = "Yoto test · " + (
+            "Silence check passed" if ok else "Silence check unavailable"
+        )
+        print(message, flush=True)
+        if not notify(message):
+            print("Notification unavailable. Check a-Shell and YotoResult.")
+    elif sys.argv[1:] == ["--inbox"]:
+        sys.exit(0 if inbox_run(Path(__file__).resolve().parent.parent) else 1)
+    elif sys.argv[1:] == ["--check"]:
         try:
             documents_mode(
                 Path(__file__).resolve().parent.parent, sys.argv[1] == "--check"
@@ -180,4 +251,4 @@ if __name__ == "__main__":
         except Exception as e:
             sys.exit(f"Check setup and export ({type(e).__name__}).")
     else:
-        sys.exit("Use --check or --inbox")
+        sys.exit("Use --check, --test or --inbox")
