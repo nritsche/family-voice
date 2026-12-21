@@ -72,6 +72,34 @@ def send(url, method="GET", data=None, headers=None):
     raise Stop("Network unavailable")
 
 
+def transcode_summary(reply, transcode):
+    """Report only known states. Arbitrary service messages may contain private URLs."""
+    if transcode.get("transcodedSha256"):
+        return "audio hash received"
+    for source in (transcode, reply):
+        status = str(source.get("status") or source.get("state") or "").lower()
+        if status in {
+            "failed",
+            "error",
+            "rejected",
+            "invalid",
+            "cancelled",
+            "processing",
+            "pending",
+            "queued",
+            "running",
+            "completed",
+            "complete",
+            "success",
+            "transcoding",
+            "in_progress",
+        }:
+            return f"status {status} · no audio hash"
+        if source.get("error") or source.get("errors"):
+            return "service reported an error"
+    return "no audio hash" if transcode else "no transcode data"
+
+
 class Client:
     def __init__(self, private: Path, client: str):
         self.client = client
@@ -193,23 +221,29 @@ class Client:
                 (upload, row["id"]),
             )
         attempts = 1 if row["upload"] else 30
-        for poll in range(attempts):
-            if poll % 5 == 0 or poll == attempts - 1:
+        # After the normal polling window, check the documented non-normalized
+        # variant once using the same upload. Never PUT again on resume.
+        endpoint = (
+            "/media/upload/" + parse.quote(upload, safe="") + "/transcoded?loudnorm="
+        )
+        for poll in range(attempts + int(bool(normalize))):
+            fallback = poll == attempts
+            if fallback:
+                progress("Checking existing upload without loudness normalization…")
+            elif poll % 5 == 0 or poll == attempts - 1:
                 progress(f"Checking Yoto transcoding ({poll + 1}/{attempts})…")
+            mode = "true" if normalize and not fallback else "false"
             try:
-                t = (
-                    self.call(
-                        "/media/upload/"
-                        + parse.quote(upload, safe="")
-                        + "/transcoded?loudnorm="
-                        + str(normalize).lower()
-                    ).get("transcode")
-                    or {}
-                )
+                reply = self.call(endpoint + mode)
+                t = reply.get("transcode") or {}
+                reason = transcode_summary(reply, t)
             except error.HTTPError as e:
                 if e.code != 404:
                     raise
                 t = {}
+                reason = "HTTP 404 · upload result not found"
+            if poll >= attempts - 1:
+                progress(f"Yoto loudnorm={mode} · {reason}")
             if t.get("transcodedSha256"):
                 m = t["transcodedInfo"]
                 media = {
