@@ -76,3 +76,5 @@ Import and sync print progress to standard error. The Shortcut retains its short
 ### If you deleted the dedicated playlist
 
 Only after confirming deletion in the original Yoto account, run `python3 voice.py recover-deleted`. The command refuses recovery if the library still lists the saved ID or description marker. It retires the old binding and syncs using existing media and upload checkpoints. If interrupted, run normal sync. Link the replacement playlist to your MYO card once. A missing playlist in a different account is not proof of deletion.
+
+Explicit service errors are counted separately from pending uploads. Sync retains each upload ID and rechecks it without sending the audio again. Diagnostic labels are hints based on recognized response terms. Unclassified means no safe category was recognized. Raw service messages are never printed. A later successful result clears the error automatically.
