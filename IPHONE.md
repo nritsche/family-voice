@@ -41,3 +41,19 @@ State and originals live under ~/Documents/FamilyVoice, credentials under ~/Libr
 If Yoto rejects OPUS, check list for the pending ID. Check the bundled encoder with `ffmpeg -version`, then use `python3 voice.py conversion 3` for ID 3. Run the printed command after checking its paths. Listen to the resulting fallback MP3. Run `python3 voice.py converted 3` and then `python3 voice.py sync`. The app deletes the fallback on success and keeps the original. If interrupted after uploading, try sync first. WebAssembly codec availability and memory vary by build. This fallback requires real-device testing.
 
 If a converted MP3 failed and the Yoto diagnostic mentions loudnorm, use `python3 voice.py converted 2 --no-loudnorm` once with the relevant ID. This sends the retained fallback MP3 as a fresh upload and requests no server normalization from the first check. Subsequent syncs remember that choice for this upload. It does not change the default for other recordings. Run `python3 voice.py sync` to publish a successful result. Check playback volume before sharing with children.
+
+## Remove test recordings
+
+From ~/Documents/family-voice, run `python3 voice.py list` and identify each test by date and ID. To keep the physical link, first publish at least one recording you intend to keep. Example for IDs 2 and 3 only, substituting your actual IDs, one command at a time.
+
+```sh
+python3 voice.py purge 2 3
+python3 voice.py purge 2 3 --confirm
+python3 voice.py list
+```
+
+The first command previews. Confirmation permanently removes the selected archived originals, fallback MP3s and database rows after updating the dedicated playlist where needed. A SHA-256 fingerprint prevents byte-identical copies from returning even if renamed. A re-encoded copy can have a different fingerprint. The largest removed ID is reserved against accidental reuse. If a playlist update fails, files remain and selected notes can be excluded until you retry the same purge or include them again.
+
+If you want **no tracks left** and a playlist exists, delete only the dedicated playlist in the Yoto app, then add `--playlist-deleted` to the confirmed command with every published ID selected. This verifies absence, retires the binding and requires linking again after the next playlist creation. Never use this option merely because a different account shows an empty library.
+
+The app cannot erase other copies. Remove test.zip and other old exports, abandoned $SHORTCUTS/voice.zip, old backups, WhatsApp test messages and media as appropriate. Check Recently Deleted in Files. A backup from before cleanup may reintroduce deleted recordings. Check playback online after a refresh. Playlist removal does not guarantee deletion from Yoto storage, offline players, other participants' phones or OS backups.

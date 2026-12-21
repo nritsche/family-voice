@@ -763,3 +763,81 @@ class Family(unittest.TestCase):
         self.assertIn("loudnorm filter error", label)
         self.assertIn("non zero exit code", label)
         self.assertIn("initializing filter loudnorm", label)
+
+    def remove_ids(self, *ids, confirm=True, deleted=False):
+        from argparse import Namespace
+
+        with patch.object(self.client, "call", side_effect=self.api):
+            voice.purge(
+                self.db,
+                self.folder,
+                self.client,
+                self.cfg,
+                lambda: None,
+                Namespace(ids=ids, confirm=confirm, playlist_deleted=deleted),
+            )
+
+    def test_purge_and_reimport(self):
+        self.make(line() + line("b.ogg", 18), **{"a.opus": "A", "b.ogg": "B"})
+        self.ingest()
+        self.run_sync()
+        row = self.db.execute("select * from notes where id=2").fetchone()
+        fallback = self.folder / (row["sha"] + ".fallback.mp3")
+        fallback.write_bytes(b"mp3")
+        self.remove_ids(2, confirm=False)
+        self.assertEqual(len(self.rows()), 2)
+        with self.assertRaises(yoto.Stop):
+            self.remove_ids(2, 99)
+        self.remove_ids(2)
+        self.assertEqual(self.posts, 2)
+        self.assertFalse(fallback.exists())
+        self.assertFalse(core.audio(self.folder, row).exists())
+        self.assertIsNone(core.get(self.db, "normalize:2"))
+        self.assertEqual(len(core.get(self.db, "published")), 1)
+        self.make(
+            line("renamed.mp3") + line("c.opus"), **{"renamed.mp3": "B", "c.opus": "C"}
+        )
+        self.assertEqual(self.ingest()["ignored"], 1)
+        self.assertEqual([r["id"] for r in self.rows()], [1, 3])
+        self.assertFalse(core.audio(self.folder, row).exists())
+
+    def test_last_purge_requires_verified_deletion(self):
+        self.ingest()
+        self.run_sync()
+        with self.assertRaises(yoto.Stop):
+            self.remove_ids(1)
+        with self.assertRaises(yoto.Stop):
+            self.remove_ids(1, deleted=True)
+        self.assertEqual(len(self.rows()), 1)
+        self.cards = []
+        self.remove_ids(1, deleted=True)
+        self.assertFalse(self.rows())
+        self.assertFalse(core.get(self.db, "card"))
+        self.assertEqual(self.ingest()["ignored"], 1)
+
+    def test_failed_purge_keeps_archive(self):
+        self.make(line() + line("b.ogg", 18), **{"a.opus": "A", "b.ogg": "B"})
+        self.ingest()
+        self.run_sync()
+        self.cards[0]["cardId"] = "other"
+        with self.assertRaises(yoto.Stop):
+            self.remove_ids(1)
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+        self.assertEqual(self.db.execute("select count(*) from notes").fetchone()[0], 2)
+
+    def test_local_purge(self):
+        self.ingest()
+        self.remove_ids(1)
+        self.assertFalse(self.rows())
+        self.assertEqual(self.posts, 0)
+
+    def test_purge_does_not_publish_staged_audio(self):
+        self.make(line() + line("b.ogg", 18), **{"a.opus": "A", "b.ogg": "B"})
+        self.ingest()
+        self.run_sync()
+        self.make(line("c.opus"), **{"c.opus": "C"})
+        self.ingest()
+        with self.assertRaisesRegex(yoto.Stop, "queued"):
+            self.remove_ids(1)
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(len(self.rows()), 3)

@@ -73,9 +73,70 @@ def forget_deleted_playlist(db, client):
         "delete from settings where k in ('card','marker','version','published')"
     )
     print(
-        "Cleared deleted playlist binding. Creating a replacement from the archive.",
+        "Cleared deleted playlist binding.",
         flush=True,
     )
+
+
+def purge(db, folder, client, cfg, guard, args):
+    """Preview by default. Keep files until playlist removal is confirmed."""
+    ids = set(args.ids)
+    selected = [r for r in db.execute("select * from notes") if r["id"] in ids]
+    if len(selected) != len(ids) or not selected:
+        raise Stop("Unknown recording ID. Run list first.")
+    if not args.confirm:
+        for row in selected:
+            print(
+                row["id"],
+                row["stamp"],
+                cfg["people"].get(row["sender"]) or row["sender"],
+                row["stage"],
+            )
+        print("Preview only. Check IDs before repeating with --confirm.")
+        return
+    guard()
+    if get(db, "creating"):
+        raise Stop("Resolve the pending playlist creation with sync first.")
+    if get(db, "card") and get(db, "published") is None:
+        raise Stop("Check playlist state with sync first.")
+    published = {entry[0] for entry in get(db, "published", {}).values()}
+    targets = {r["sha"] for r in selected}
+    if args.playlist_deleted:
+        if published - targets:
+            raise Stop(
+                "Other published tracks exist. Use normal playlist recovery first."
+            )
+        forget_deleted_playlist(db, client)
+    elif published & targets:
+        if not published - targets:
+            raise Stop(
+                "Keep one published message or delete the dedicated playlist in Yoto and use --playlist-deleted."
+            )
+        # Do not publish locally staged material during a deletion.
+        active = {r[0] for r in db.execute("select sha from notes where excluded=0")}
+        if active - targets != published - targets:
+            raise Stop("Other playlist changes are queued. Review list and sync first.")
+        # Exclusion is durable so a failed update can be resumed safely.
+        with db:
+            db.execute("begin immediate")
+            db.executemany(
+                "update notes set excluded=1 where id=?", [(n,) for n in ids]
+            )
+        sync(db, folder, client, cfg, guard)
+        if any(m[0] in targets for m in get(db, "published", {}).values()):
+            raise Stop("Playlist removal unconfirmed. Archive retained.")
+    db.execute("pragma secure_delete=on")
+    with db:
+        db.execute("begin immediate")
+        put(db, "last_removed_id", max(get(db, "last_removed_id", 0), max(ids)))
+        for row in selected:
+            path = audio(folder, row)
+            db.execute("insert into removed values(?)", (row["sha"],))
+            db.execute("delete from settings where k=?", (f"normalize:{row['id']}",))
+            db.execute("delete from notes where id=?", (row["id"],))
+            (folder / (row["sha"] + ".fallback.mp3")).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+    print(f"Removed {len(ids)} recordings. Matching audio will be ignored on import.")
 
 
 def main():
@@ -84,6 +145,10 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     for cmd in "setup doctor finish sync recover-deleted list status ios preflight observe retry-create".split():
         sub.add_parser(cmd)
+    removal = sub.add_parser("purge")
+    removal.add_argument("ids", nargs="+", type=int)
+    removal.add_argument("--confirm", action="store_true")
+    removal.add_argument("--playlist-deleted", action="store_true")
     sub.add_parser("auth").add_argument("--monitor", action="store_true")
     sub.add_parser("listen").add_argument("device")
     for cmd in ("import", "restore", "backup"):
@@ -199,7 +264,9 @@ def main():
             return ffmpeg(path, folder, cfg)
 
         with contextlib.closing(connect(home)) as db:
-            if cmd == "status":
+            if cmd == "purge":
+                purge(db, folder, client, cfg, guard, args)
+            elif cmd == "status":
                 print(
                     "Linked playlist ID",
                     get(db, "card", "none"),
