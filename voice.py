@@ -101,7 +101,14 @@ def main():
         "conversion",
         "converted",
     ):
-        sub.add_parser(cmd).add_argument("id", type=int)
+        action = sub.add_parser(cmd)
+        action.add_argument("id", type=int)
+        if cmd == "converted":
+            action.add_argument(
+                "--no-loudnorm",
+                action="store_true",
+                help="Disable server normalization for this upload only",
+            )
     args = parser.parse_args()
     cmd = args.cmd
     base = Path.home()
@@ -253,8 +260,12 @@ def main():
                     return
                 if not 0 < output.stat().st_size <= 100000000:
                     raise Stop("Check converted file")
-                db.execute("update notes set upload=null where id=?", (args.id,))
-                client.upload(db, dict(row, upload=None), output, cfg["loudnorm"])
+                client.upload(
+                    db,
+                    dict(row, upload=None),
+                    output,
+                    cfg["loudnorm"] and not args.no_loudnorm,
+                )
                 output.unlink()
                 print("Converted track ready. Run sync.")
             elif cmd == "backup":

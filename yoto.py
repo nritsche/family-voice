@@ -96,13 +96,19 @@ seconds second secs sec s ms milliseconds minutes mins bytes kb mb hz expected a
 received got detected media corrupt truncated end exit status code server
 service internal unavailable exception failure bad metadata probe range
 between equal to a an for the this by on with from start time elapsed
+non exit filter filters initializing option options parameter value setting
+measured threshold offset inf nan infinity out of range argument conversion
 """.split()
 )
 
 
 def error_evidence(detail: str) -> str:
     """A filtered excerpt, not a quotation or an inferred minimum."""
-    text = re.sub(r"\S*(?:/|@|[?&=])\S*", " … ", detail[:8192])
+    text = re.sub(
+        r"\S*(?:/|@|[?&=])\S*",
+        " … ",
+        detail[:4096] + " … " + detail[-4096:] if len(detail) > 8192 else detail,
+    )
     text = re.sub(r"\b(?:bearer|token|secret|password)\b[\s:]+\S+", " … ", text)
     text = re.sub(r"(?<=\d)(?=(?:ms|s|sec|secs|seconds|kb|mb|hz)\b)", " ", text)
     words = []
@@ -117,8 +123,8 @@ def error_evidence(detail: str) -> str:
             words.append(word)
         elif words and words[-1] != "…":
             words.append("…")
-        if len(words) >= 60:
-            break
+    if len(words) > 60:
+        words = words[:24] + ["…"] + words[-35:]
     return " ".join(words).rstrip(" …")
 
 
@@ -152,6 +158,25 @@ def transcode_error(reply, transcode):
         detail = detail.replace("_", " ").replace("-", " ")
         category = "unclassified"
         for label, terms in (
+            (
+                "loudnorm filter error",
+                (
+                    "error initializing filter loudnorm",
+                    "error initializing filter 'loudnorm'",
+                    "error applying option",
+                    "error setting option measured",
+                ),
+            )
+            if "loudnorm" in detail
+            else ("filter error", ("error initializing filter",)),
+            (
+                "FFmpeg failure",
+                (
+                    "non zero exit code from ffmpeg",
+                    "nonzero exit code from ffmpeg",
+                    "ffmpeg exited with code",
+                ),
+            ),
             ("timeout", ("timeout", "timed out", "time out")),
             (
                 "duration unreadable",
@@ -199,11 +224,11 @@ def transcode_error(reply, transcode):
                 "audio format",
                 (
                     "unsupported",
-                    "codec",
+                    "unknown codec",
                     "invalid data",
-                    "format",
+                    "invalid format",
                     "decode",
-                    "audio stream",
+                    "no audio stream",
                     "mime",
                 ),
             ),
@@ -381,6 +406,9 @@ class Client:
 
     def upload(self, db, row, path, normalize):
         upload = row["upload"]
+        mode_key = f"normalize:{row['id']}"
+        if upload:
+            normalize = get(db, mode_key, normalize)
         if not upload:
             progress("Requesting upload link…")
             info = self.call("/media/transcode/audio/uploadUrl")["upload"]
@@ -396,10 +424,20 @@ class Client:
                     },
                 )
             upload = info["uploadId"]
-            db.execute(
-                "update notes set upload=?,stage='transcoding' where id=?",
-                (upload, row["id"]),
-            )
+            # Atomically pair the upload ID and its first-request option across restarts.
+            db.execute("savepoint upload_mode")
+            try:
+                db.execute(
+                    "update notes set upload=?,stage='transcoding' where id=?",
+                    (upload, row["id"]),
+                )
+                put(db, mode_key, normalize)
+            except Exception:
+                db.execute("rollback to upload_mode")
+                raise
+            finally:
+                db.execute("release upload_mode")
+        progress("Server normalization " + ("on" if normalize else "off"))
         attempts = 1 if row["upload"] else 30
         # After the normal polling window, check the documented non-normalized
         # variant once using the same upload. Never PUT again on resume.

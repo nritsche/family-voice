@@ -1,6 +1,6 @@
 # Family Voice for Yoto
 
-![Local statement coverage](https://img.shields.io/badge/coverage-85%25-brightgreen)
+![Local statement coverage](https://img.shields.io/badge/coverage-86%25-brightgreen)
 
 Export a WhatsApp group with media on an iPhone. A Shortcut passes its ZIP to a-Shell. Python archives allowed recordings and updates one Make Your Own playlist. Link the physical card once in Yoto. No bot, extra number, server, subscription or iOS signing is needed. Yoto receives the selected audio, titles, icons and playlist metadata. Its cloud service and internet connectivity are required for sync.
 
