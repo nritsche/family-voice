@@ -1,6 +1,6 @@
 # Family Voice for Yoto
 
-![Local statement coverage](https://img.shields.io/badge/coverage-84%25-brightgreen)
+![Local statement coverage](https://img.shields.io/badge/coverage-85%25-brightgreen)
 
 Export a WhatsApp group with media on an iPhone. A Shortcut passes its ZIP to a-Shell. Python archives allowed recordings and updates one Make Your Own playlist. Link the physical card once in Yoto. No bot, extra number, server, subscription or iOS signing is needed. Yoto receives the selected audio, titles, icons and playlist metadata. Its cloud service and internet connectivity are required for sync.
 
@@ -77,4 +77,4 @@ Import and sync print progress to standard error. The Shortcut retains its short
 
 Only after confirming deletion in the original Yoto account, run `python3 voice.py recover-deleted`. The command refuses recovery if the library still lists the saved ID or description marker. It retires the old binding and syncs using existing media and upload checkpoints. If interrupted, run normal sync. Link the replacement playlist to your MYO card once. A missing playlist in a different account is not proof of deletion.
 
-Explicit service errors are counted separately from pending uploads. Sync retains each upload ID and rechecks it without sending the audio again. Diagnostic labels are hints based on recognized response terms. Unclassified means no safe category was recognized. Raw service messages are never printed. A later successful result clears the error automatically.
+Explicit service errors are counted separately from pending uploads. Sync retains each upload ID and rechecks it without sending the audio again. Diagnostic labels are hints based on recognized response terms. Filtered terms include only recognized vocabulary and bounded measurements. Omitted words may affect meaning. A reference to seconds alone does not establish a minimum length. Unclassified means no safe category was recognized. Raw service messages are never printed. A later successful result clears the error automatically.
